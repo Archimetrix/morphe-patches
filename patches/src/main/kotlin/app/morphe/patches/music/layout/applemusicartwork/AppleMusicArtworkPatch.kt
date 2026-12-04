@@ -15,6 +15,7 @@ import app.morphe.patches.music.misc.mediasession.addSetMetadataHook
 import app.morphe.patches.music.misc.mediasession.addSetPlaybackStateHook
 import app.morphe.patches.music.misc.mediasession.mediaSessionHookPatch
 import app.morphe.patches.music.misc.settings.PreferenceScreen
+import app.morphe.patches.music.video.information.musicVideoInformationPatch
 import app.morphe.patches.music.misc.settings.settingsPatch
 import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
@@ -32,7 +33,8 @@ val appleMusicArtworkPatch = patch(
     dependsOn(
         sharedExtensionPatch,
         settingsPatch,
-        mediaSessionHookPatch
+        mediaSessionHookPatch,
+        musicVideoInformationPatch
     )
 
     compatibleWith(COMPATIBILITY_YOUTUBE_MUSIC)

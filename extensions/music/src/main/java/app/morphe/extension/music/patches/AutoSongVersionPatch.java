@@ -745,6 +745,17 @@ public final class AutoSongVersionPatch {
         return details != null && VIDEO_TYPE.equals(details.optString("musicVideoType"));
     }
 
+    /** Used by motion artwork to avoid fetching a Spotify Canvas for an official music video. */
+    public static boolean isOfficialMusicVideoForArtwork(String videoId) {
+        if (!isVideoId(videoId)) return false;
+        try {
+            return isOfficialMusicVideo(videoId, "");
+        } catch (Exception ex) {
+            Logger.printInfo(() -> "Could not identify video type for motion artwork", ex);
+            return false;
+        }
+    }
+
     @Nullable
     private static JSONObject findQueueTrack(String videoId) throws Exception {
         JSONObject response = requestWebRemix(NEXT_URL, new JSONObject()

@@ -33,6 +33,8 @@ import java.util.concurrent.Executors;
 
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.music.patches.lyrics.requests.SpotifyProvider;
+import app.morphe.extension.music.patches.AutoSongVersionPatch;
+import app.morphe.extension.music.shared.VideoInformation;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceType;
 import app.morphe.extension.shared.ResourceUtils;
@@ -115,6 +117,13 @@ public final class AppleMusicArtworkPatch {
     }
 
     private static final List<WeakReference<ArtworkFileListener>> artworkFileListeners = new ArrayList<>();
+
+    static {
+        VideoInformation.addVideoIdListener(videoId -> {
+            Song song = currentSong;
+            if (song != null) executor.execute(() -> findArtwork(song));
+        });
+    }
 
     public static void addArtworkFileListener(ArtworkFileListener listener) {
         artworkFileListeners.removeIf(ref -> ref.get() == null || ref.get() == listener);
@@ -266,19 +275,17 @@ public final class AppleMusicArtworkPatch {
         File file = artworkFile;
         ViewGroup playerPage = spotifyCanvasArtwork ? findPlayerPage(thumbnail) : null;
         boolean fullPlayerBackground = playerPage != null;
-        ViewGroup target = fullPlayerBackground
-                ? playerPage
-                : thumbnail != null && thumbnail.getParent() instanceof ViewGroup group ? group : null;
+        ViewGroup target = thumbnail != null && thumbnail.getParent() instanceof ViewGroup group ? group : null;
 
         AnimatedArtworkView artworkView = artworkViewRef.get();
-        if (artworkView != null && !artworkView.shows(thumbnail, target, file, fullPlayerBackground)) {
+        if (artworkView != null && !artworkView.shows(thumbnail, target, playerPage, file, fullPlayerBackground)) {
             artworkView.remove();
             artworkView = null;
         }
 
         if (artworkView == null && thumbnail != null && target != null && file != null) {
             artworkView = fullPlayerBackground
-                    ? AnimatedArtworkView.addPlayerBackground(thumbnail, target, file)
+                    ? AnimatedArtworkView.addPlayerBackground(thumbnail, playerPage, file)
                     : AnimatedArtworkView.addAbove(thumbnail, file);
         }
 
@@ -347,6 +354,10 @@ public final class AppleMusicArtworkPatch {
             boolean spotifyFirst = "spotify".equals(Settings.PLAYER_MOTION_ARTWORK_PRIORITY.get());
             boolean selectedSpotify = preferences.getBoolean(songId + "_spotify_canvas",
                     Settings.SPOTIFY_CANVAS.get() && spotifyFirst);
+            String videoId = VideoInformation.getVideoId();
+            boolean officialMusicVideo = Settings.SPOTIFY_CANVAS.get()
+                    && AutoSongVersionPatch.isOfficialMusicVideoForArtwork(videoId);
+            if (song != currentSong || !videoId.equals(VideoInformation.getVideoId())) return;
             File folder = new File(context.getCacheDir(), CACHE_FOLDER_NAME);
             File file = new File(folder, songId + "_" + variant + ".mp4");
 
@@ -355,7 +366,7 @@ public final class AppleMusicArtworkPatch {
                 boolean resolvedAsSpotify = false;
                 for (int source = 0; source < 2 && mediaUrl == null; source++) {
                     boolean spotify = (source == 0) == spotifyFirst;
-                    if (spotify && Settings.SPOTIFY_CANVAS.get()) {
+                    if (spotify && Settings.SPOTIFY_CANVAS.get() && !officialMusicVideo) {
                         mediaUrl = new SpotifyProvider().findCanvasUrl(song.title, song.artist);
                         resolvedAsSpotify = mediaUrl != null;
                     } else if (!spotify && Settings.APPLE_MUSIC_ARTWORK.get()) {
@@ -367,7 +378,7 @@ public final class AppleMusicArtworkPatch {
                     Logger.printDebug(() -> "No animated artwork for: " + song);
                     return;
                 }
-                if (song != currentSong) return;
+                if (song != currentSong || !videoId.equals(VideoInformation.getVideoId())) return;
 
                 List<String> variantUrls = mediaUrl.endsWith(".m3u8")
                         ? HlsDownloader.getVariantUrls(mediaUrl) : List.of(mediaUrl);
@@ -385,9 +396,21 @@ public final class AppleMusicArtworkPatch {
                 trimCache(folder);
             }
 
+            // Cached Spotify Canvas files are also suppressed for music-video playback.
+            if (officialMusicVideo && selectedSpotify) {
+                Utils.runOnMainThread(() -> {
+                    if (song != currentSong) return;
+                    artworkFile = null;
+                    spotifyCanvasArtwork = false;
+                    updateArtworkView();
+                    notifyArtworkFileChanged();
+                });
+                return;
+            }
+
             final boolean isSpotifyCanvas = selectedSpotify;
             Utils.runOnMainThread(() -> {
-                if (song != currentSong) return;
+                if (song != currentSong || !videoId.equals(VideoInformation.getVideoId())) return;
                 artworkFile = file;
                 spotifyCanvasArtwork = isSpotifyCanvas;
                 updateArtworkView();

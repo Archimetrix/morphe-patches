@@ -15,6 +15,7 @@ import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.widget.ImageView;
 
@@ -22,10 +23,10 @@ import androidx.annotation.Nullable;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 import app.morphe.extension.shared.Logger;
-import app.morphe.extension.shared.ResourceType;
-import app.morphe.extension.shared.ResourceUtils;
 
 /**
  * Plays an artwork video in a loop over the player artwork, while the player artwork is shown
@@ -39,9 +40,15 @@ final class AnimatedArtworkView extends TextureView
 
     private final ImageView thumbnail;
     private final ViewGroup container;
+    @Nullable
+    private final ViewGroup playerPage;
     private final File file;
     private final boolean playerBackground;
     private final int originalThumbnailVisibility;
+    @Nullable
+    private List<ViewGroup> clippingHosts;
+    private List<Boolean> clippingChildren;
+    private List<Boolean> clippingPadding;
     @Nullable
     private View miniplayer;
 
@@ -62,7 +69,7 @@ final class AnimatedArtworkView extends TextureView
      */
     static AnimatedArtworkView addAbove(ImageView thumbnail, File file) {
         ViewGroup parent = (ViewGroup) thumbnail.getParent();
-        AnimatedArtworkView view = new AnimatedArtworkView(thumbnail, parent, file, false);
+        AnimatedArtworkView view = new AnimatedArtworkView(thumbnail, parent, null, file, false);
         parent.addView(view, parent.indexOfChild(thumbnail) + 1,
                 new ViewGroup.LayoutParams(thumbnail.getLayoutParams()));
         return view;
@@ -70,18 +77,22 @@ final class AnimatedArtworkView extends TextureView
 
     /** Adds a Spotify Canvas behind the full player controls, spanning the player page. */
     static AnimatedArtworkView addPlayerBackground(ImageView thumbnail, ViewGroup playerPage, File file) {
-        AnimatedArtworkView view = new AnimatedArtworkView(thumbnail, playerPage, file, true);
+        ViewGroup parent = (ViewGroup) thumbnail.getParent();
+        AnimatedArtworkView view = new AnimatedArtworkView(thumbnail, parent, playerPage, file, true);
         // Hide immediately so the still thumbnail cannot cover the first Canvas frames.
         thumbnail.setVisibility(INVISIBLE);
-        playerPage.addView(view, 0, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        parent.addView(view, parent.indexOfChild(thumbnail) + 1, new ViewGroup.LayoutParams(1, 1));
+        view.disableClippingTo(playerPage);
+        view.positionOverPlayerPage();
         return view;
     }
 
-    private AnimatedArtworkView(ImageView thumbnail, ViewGroup container, File file, boolean playerBackground) {
+    private AnimatedArtworkView(ImageView thumbnail, ViewGroup container, @Nullable ViewGroup playerPage,
+                                File file, boolean playerBackground) {
         super(thumbnail.getContext());
         this.thumbnail = thumbnail;
         this.container = container;
+        this.playerPage = playerPage;
         this.file = file;
         this.playerBackground = playerBackground;
         this.originalThumbnailVisibility = thumbnail.getVisibility();
@@ -98,8 +109,9 @@ final class AnimatedArtworkView extends TextureView
      * @return If this view plays the file over the thumbnail.
      */
     boolean shows(@Nullable ImageView thumbnail, @Nullable ViewGroup container,
-                  @Nullable File file, boolean playerBackground) {
+                  @Nullable ViewGroup playerPage, @Nullable File file, boolean playerBackground) {
         return this.thumbnail == thumbnail && this.container == container
+                && this.playerPage == playerPage
                 && this.file.equals(file) && this.playerBackground == playerBackground
                 && getParent() == container;
     }
@@ -108,6 +120,7 @@ final class AnimatedArtworkView extends TextureView
         if (getParent() instanceof ViewGroup parent) {
             parent.removeView(this);
         }
+        restoreClipping();
         if (playerBackground && thumbnail.getVisibility() == INVISIBLE) {
             thumbnail.setVisibility(originalThumbnailVisibility);
         }
@@ -152,7 +165,7 @@ final class AnimatedArtworkView extends TextureView
         try {
             final boolean collapsed = playerBackground && isMiniplayerCollapsed();
             final int visibility = playerBackground
-                    ? (collapsed ? INVISIBLE : container.getVisibility())
+                    ? (collapsed ? INVISIBLE : playerPage == null ? INVISIBLE : playerPage.getVisibility())
                     : thumbnail.getVisibility();
             if (getVisibility() != visibility) {
                 setVisibility(visibility);
@@ -160,6 +173,7 @@ final class AnimatedArtworkView extends TextureView
             }
 
             if (playerBackground) {
+                positionOverPlayerPage();
                 final int thumbnailVisibility = collapsed ? originalThumbnailVisibility : INVISIBLE;
                 if (thumbnail.getVisibility() != thumbnailVisibility) {
                     thumbnail.setVisibility(thumbnailVisibility);
@@ -174,6 +188,53 @@ final class AnimatedArtworkView extends TextureView
             Logger.printException(() -> "onPreDraw failure", ex);
         }
         return true;
+    }
+
+    private void disableClippingTo(ViewGroup page) {
+        ViewParent parent = container;
+        while (parent instanceof ViewGroup group) {
+            if (clippingHosts == null) {
+                clippingHosts = new ArrayList<>();
+                clippingChildren = new ArrayList<>();
+                clippingPadding = new ArrayList<>();
+            }
+            clippingHosts.add(group);
+            clippingChildren.add(group.getClipChildren());
+            clippingPadding.add(group.getClipToPadding());
+            group.setClipChildren(false);
+            group.setClipToPadding(false);
+            if (group == page) break;
+            parent = group.getParent();
+        }
+    }
+
+    private void restoreClipping() {
+        if (clippingHosts != null) {
+            for (int i = 0; i < clippingHosts.size(); i++) {
+                clippingHosts.get(i).setClipChildren(clippingChildren.get(i));
+                clippingHosts.get(i).setClipToPadding(clippingPadding.get(i));
+            }
+            clippingHosts = null;
+            clippingChildren = null;
+            clippingPadding = null;
+        }
+    }
+
+    private void positionOverPlayerPage() {
+        ViewGroup page = playerPage;
+        if (page == null || page.getWidth() == 0 || page.getHeight() == 0 || container.getWidth() == 0) return;
+        int[] pageLocation = new int[2];
+        int[] hostLocation = new int[2];
+        page.getLocationInWindow(pageLocation);
+        container.getLocationInWindow(hostLocation);
+        ViewGroup.LayoutParams params = getLayoutParams();
+        if (params == null || params.width != page.getWidth() || params.height != page.getHeight()) {
+            setLayoutParams(new ViewGroup.LayoutParams(page.getWidth(), page.getHeight()));
+        }
+        float x = pageLocation[0] - hostLocation[0] - getLeft() - container.getPaddingLeft();
+        float y = pageLocation[1] - hostLocation[1] - getTop() - container.getPaddingTop();
+        if (getTranslationX() != x) setTranslationX(x);
+        if (getTranslationY() != y) setTranslationY(y);
     }
 
     /** Mirrors the miniplayer's collapsed-state check so its normal artwork returns on minimize. */
