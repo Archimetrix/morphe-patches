@@ -670,6 +670,7 @@ The database is licensed under the ODC Open Database License (ODbL). Entries fro
     <string name="morphe_music_spotify_canvas_summary">Shows Spotify Canvas as the full player background when available. Requires a Spotify token in the lyrics settings.</string>
     <string name="morphe_music_motion_artwork_priority_title">Animated artwork priority</string>
     <string name="morphe_music_motion_artwork_screen_title">Spotify &amp; Apple Music Canvas</string>
+    <string name="morphe_music_motion_artwork_screen_summary">Configure Spotify Canvas and Apple Music animated artwork.</string>
     <string name="morphe_music_motion_artwork_about_summary">Spotify Canvas uses a Spotify match to show a looping video as the full-player background. It requires a Spotify token in Lyrics settings. Apple Music artwork searches by song title, artist, and album. If both are available, the priority setting chooses which source is tried first. Spotify Canvas is skipped for official music videos.</string>
     <string name="morphe_music_motion_artwork_credit_title">Built with love by Archimetrix</string>
 
