@@ -27,6 +27,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import app.morphe.extension.shared.Logger;
+import app.morphe.extension.shared.ResourceType;
+import app.morphe.extension.shared.ResourceUtils;
 
 /**
  * Plays an artwork video in a loop over the player artwork, while the player artwork is shown
