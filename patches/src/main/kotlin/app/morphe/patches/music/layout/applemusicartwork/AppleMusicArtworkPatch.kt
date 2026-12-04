@@ -20,6 +20,10 @@ import app.morphe.patches.music.misc.settings.settingsPatch
 import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
 import app.morphe.patches.shared.misc.settings.preference.ListPreference
+import app.morphe.patches.shared.misc.settings.preference.NonInteractivePreference
+import app.morphe.patches.shared.misc.settings.preference.PreferenceScreenPreference
+import app.morphe.patches.shared.misc.settings.preference.PreferenceScreenPreference.Sorting
+import app.morphe.patches.shared.misc.settings.preference.screenInfoPreferenceCategory
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 
 private const val EXTENSION_CLASS =
@@ -41,12 +45,30 @@ val appleMusicArtworkPatch = patch(
 
     execute {
         PreferenceScreen.PLAYER.addPreferences(
-            SwitchPreference("morphe_music_apple_music_artwork", summary = true),
-            SwitchPreference("morphe_music_spotify_canvas", summary = true),
-            ListPreference(
-                key = "morphe_music_motion_artwork_priority",
-                entriesKey = "morphe_music_motion_artwork_priority_entries",
-                entryValuesKey = "morphe_music_motion_artwork_priority_entry_values"
+            PreferenceScreenPreference(
+                key = "morphe_music_motion_artwork_screen",
+                sorting = Sorting.UNSORTED,
+                preferences = setOf(
+                    SwitchPreference("morphe_music_spotify_canvas", summary = true),
+                    SwitchPreference("morphe_music_apple_music_artwork", summary = true),
+                    ListPreference(
+                        key = "morphe_music_motion_artwork_priority",
+                        entriesKey = "morphe_music_motion_artwork_priority_entries",
+                        entryValuesKey = "morphe_music_motion_artwork_priority_entry_values"
+                    ),
+                    screenInfoPreferenceCategory(
+                        key = "morphe_music_motion_artwork_about_category",
+                        preferences = setOf(
+                            NonInteractivePreference(
+                                key = "morphe_music_motion_artwork_about",
+                                titleKey = "morphe_music_motion_artwork_credit_title",
+                                summaryKey = "morphe_music_motion_artwork_about_summary",
+                                tag = "app.morphe.extension.music.patches.applemusicartwork.MotionArtworkAboutPreference",
+                                selectable = true
+                            )
+                        )
+                    )
+                )
             )
         )
 
