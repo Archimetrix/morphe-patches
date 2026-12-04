@@ -12,6 +12,7 @@ import android.content.SharedPreferences;
 import android.media.MediaMetadata;
 import android.media.session.PlaybackState;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ImageView;
 
 import androidx.annotation.Nullable;
@@ -32,6 +33,8 @@ import java.util.concurrent.Executors;
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.music.patches.lyrics.requests.SpotifyProvider;
 import app.morphe.extension.shared.Logger;
+import app.morphe.extension.shared.ResourceType;
+import app.morphe.extension.shared.ResourceUtils;
 import app.morphe.extension.shared.Utils;
 
 /**
@@ -40,6 +43,7 @@ import app.morphe.extension.shared.Utils;
 @SuppressWarnings("unused")
 public final class AppleMusicArtworkPatch {
 
+    private static final int PLAYER_PAGE_ID = ResourceUtils.getIdentifier(ResourceType.ID, "player_page");
     private static final boolean ENABLED = Settings.APPLE_MUSIC_ARTWORK.get() || Settings.SPOTIFY_CANVAS.get();
 
     private static final String CACHE_FOLDER_NAME = "apple_music_artwork";
@@ -96,6 +100,9 @@ public final class AppleMusicArtworkPatch {
      */
     private static boolean artworkRetried;
 
+    /** True when the current motion artwork is a Spotify Canvas and should fill player_page. */
+    private static boolean spotifyCanvasArtwork;
+
     private static WeakReference<ImageView> thumbnailRef = new WeakReference<>(null);
 
     private static WeakReference<AnimatedArtworkView> artworkViewRef = new WeakReference<>(null);
@@ -142,6 +149,12 @@ public final class AppleMusicArtworkPatch {
         try {
             thumbnailRef = new WeakReference<>(thumbnail);
             updateArtworkView();
+            // The player page may still be attaching when its artwork control is constructed.
+            thumbnail.post(() -> {
+                if (thumbnailRef.get() == thumbnail && spotifyCanvasArtwork) {
+                    updateArtworkView();
+                }
+            });
         } catch (Exception ex) {
             Logger.printException(() -> "setPlayerThumbnail failure", ex);
         }
@@ -236,6 +249,7 @@ public final class AppleMusicArtworkPatch {
         Logger.printDebug(() -> "Song changed: " + song);
         currentSong = song;
         artworkFile = null;
+        spotifyCanvasArtwork = false;
         artworkRetried = false;
         updateArtworkView();
         notifyArtworkFileChanged();
@@ -249,18 +263,33 @@ public final class AppleMusicArtworkPatch {
     private static void updateArtworkView() {
         ImageView thumbnail = thumbnailRef.get();
         File file = artworkFile;
+        ViewGroup playerPage = spotifyCanvasArtwork ? findPlayerPage(thumbnail) : null;
+        boolean fullPlayerBackground = playerPage != null;
+        ViewGroup target = fullPlayerBackground
+                ? playerPage
+                : thumbnail != null && thumbnail.getParent() instanceof ViewGroup group ? group : null;
 
         AnimatedArtworkView artworkView = artworkViewRef.get();
-        if (artworkView != null && !artworkView.shows(thumbnail, file)) {
+        if (artworkView != null && !artworkView.shows(thumbnail, target, file, fullPlayerBackground)) {
             artworkView.remove();
             artworkView = null;
         }
 
-        if (artworkView == null && thumbnail != null && file != null) {
-            artworkView = AnimatedArtworkView.addAbove(thumbnail, file);
+        if (artworkView == null && thumbnail != null && target != null && file != null) {
+            artworkView = fullPlayerBackground
+                    ? AnimatedArtworkView.addPlayerBackground(thumbnail, target, file)
+                    : AnimatedArtworkView.addAbove(thumbnail, file);
         }
 
         artworkViewRef = new WeakReference<>(artworkView);
+    }
+
+    @Nullable
+    private static ViewGroup findPlayerPage(@Nullable ImageView thumbnail) {
+        if (thumbnail == null || PLAYER_PAGE_ID == 0) return null;
+
+        View playerPage = thumbnail.getRootView().findViewById(PLAYER_PAGE_ID);
+        return playerPage instanceof ViewGroup group ? group : null;
     }
 
     /**
@@ -307,18 +336,24 @@ public final class AppleMusicArtworkPatch {
             Context context = Utils.getContext();
             String songId = getSongId(song);
             final int variant = getVariantPreferences().getInt(songId, 0);
+            SharedPreferences preferences = getVariantPreferences();
+            boolean spotifyFirst = "spotify".equals(Settings.PLAYER_MOTION_ARTWORK_PRIORITY.get());
+            boolean selectedSpotify = preferences.getBoolean(songId + "_spotify_canvas",
+                    Settings.SPOTIFY_CANVAS.get() && spotifyFirst);
             File folder = new File(context.getCacheDir(), CACHE_FOLDER_NAME);
             File file = new File(folder, songId + "_" + variant + ".mp4");
 
             if (!file.exists()) {
-                boolean spotifyFirst = "spotify".equals(Settings.PLAYER_MOTION_ARTWORK_PRIORITY.get());
                 String mediaUrl = null;
+                boolean resolvedAsSpotify = false;
                 for (int source = 0; source < 2 && mediaUrl == null; source++) {
                     boolean spotify = (source == 0) == spotifyFirst;
                     if (spotify && Settings.SPOTIFY_CANVAS.get()) {
                         mediaUrl = new SpotifyProvider().findCanvasUrl(song.title, song.artist);
+                        resolvedAsSpotify = mediaUrl != null;
                     } else if (!spotify && Settings.APPLE_MUSIC_ARTWORK.get()) {
                         mediaUrl = AppleMusicCatalog.findMotionArtwork(song.title, song.artist, song.album);
+                        resolvedAsSpotify = false;
                     }
                 }
                 if (mediaUrl == null) {
@@ -335,15 +370,19 @@ public final class AppleMusicArtworkPatch {
                     throw new IOException("Could not create folder: " + folder);
                 }
                 HlsDownloader.download(variantUrls.get(variant), file);
+                selectedSpotify = resolvedAsSpotify;
+                preferences.edit().putBoolean(songId + "_spotify_canvas", selectedSpotify).apply();
                 Logger.printDebug(() -> "Downloaded artwork variant " + variant + " of "
                         + variantUrls.size() + " (" + file.length() + " bytes) for: " + song);
 
                 trimCache(folder);
             }
 
+            final boolean isSpotifyCanvas = selectedSpotify;
             Utils.runOnMainThread(() -> {
                 if (song != currentSong) return;
                 artworkFile = file;
+                spotifyCanvasArtwork = isSpotifyCanvas;
                 updateArtworkView();
                 notifyArtworkFileChanged();
             });

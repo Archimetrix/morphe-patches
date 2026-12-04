@@ -33,7 +33,10 @@ final class AnimatedArtworkView extends TextureView
         implements TextureView.SurfaceTextureListener, ViewTreeObserver.OnPreDrawListener {
 
     private final ImageView thumbnail;
+    private final ViewGroup container;
     private final File file;
+    private final boolean playerBackground;
+    private final int originalThumbnailVisibility;
 
     @Nullable
     private MediaPlayer player;
@@ -51,18 +54,30 @@ final class AnimatedArtworkView extends TextureView
      * Adds a view that plays the artwork file over the player artwork, below the player controls.
      */
     static AnimatedArtworkView addAbove(ImageView thumbnail, File file) {
-        AnimatedArtworkView view = new AnimatedArtworkView(thumbnail, file);
         ViewGroup parent = (ViewGroup) thumbnail.getParent();
+        AnimatedArtworkView view = new AnimatedArtworkView(thumbnail, parent, file, false);
         parent.addView(view, parent.indexOfChild(thumbnail) + 1,
                 new ViewGroup.LayoutParams(thumbnail.getLayoutParams()));
         return view;
     }
 
-    private AnimatedArtworkView(ImageView thumbnail, File file) {
+    /** Adds a Spotify Canvas behind the full player controls, spanning the player page. */
+    static AnimatedArtworkView addPlayerBackground(ImageView thumbnail, ViewGroup playerPage, File file) {
+        AnimatedArtworkView view = new AnimatedArtworkView(thumbnail, playerPage, file, true);
+        playerPage.addView(view, 0, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return view;
+    }
+
+    private AnimatedArtworkView(ImageView thumbnail, ViewGroup container, File file, boolean playerBackground) {
         super(thumbnail.getContext());
         this.thumbnail = thumbnail;
+        this.container = container;
         this.file = file;
+        this.playerBackground = playerBackground;
+        this.originalThumbnailVisibility = thumbnail.getVisibility();
 
+        setOpaque(!playerBackground);
         setAlpha(0);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         setSurfaceTextureListener(this);
@@ -71,13 +86,19 @@ final class AnimatedArtworkView extends TextureView
     /**
      * @return If this view plays the file over the thumbnail.
      */
-    boolean shows(@Nullable ImageView thumbnail, @Nullable File file) {
-        return this.thumbnail == thumbnail && this.file.equals(file) && getParent() == thumbnail.getParent();
+    boolean shows(@Nullable ImageView thumbnail, @Nullable ViewGroup container,
+                  @Nullable File file, boolean playerBackground) {
+        return this.thumbnail == thumbnail && this.container == container
+                && this.file.equals(file) && this.playerBackground == playerBackground
+                && getParent() == container;
     }
 
     void remove() {
         if (getParent() instanceof ViewGroup parent) {
             parent.removeView(this);
+        }
+        if (playerBackground && thumbnail.getVisibility() == INVISIBLE) {
+            thumbnail.setVisibility(originalThumbnailVisibility);
         }
         releasePlayer();
     }
@@ -112,19 +133,23 @@ final class AnimatedArtworkView extends TextureView
     }
 
     /**
-     * Follows the visibility and the transparency of the player artwork,
-     * which is hidden while the player shows a video.
+     * Follows the player artwork for Apple artwork. Spotify Canvas instead spans player_page and
+     * hides the square thumbnail so the portrait Canvas is not clipped to its bounds.
      */
     @Override
     public boolean onPreDraw() {
         try {
-            final int visibility = thumbnail.getVisibility();
+            final int visibility = playerBackground ? container.getVisibility() : thumbnail.getVisibility();
             if (getVisibility() != visibility) {
                 setVisibility(visibility);
                 updatePlayback();
             }
 
-            final float alpha = rendering ? thumbnail.getAlpha() : 0;
+            if (playerBackground && thumbnail.getVisibility() != INVISIBLE) {
+                thumbnail.setVisibility(INVISIBLE);
+            }
+
+            final float alpha = rendering ? (playerBackground ? 1f : thumbnail.getAlpha()) : 0;
             if (getAlpha() != alpha) {
                 setAlpha(alpha);
             }
@@ -210,15 +235,17 @@ final class AnimatedArtworkView extends TextureView
         rendering = false;
     }
 
-    /**
-     * Scales the video to fill the view, like the center crop of the player artwork.
-     */
+    /** Fits the Canvas in the full player without cropping its portrait frame. */
     private void applyCenterCrop() {
         final int width = getWidth();
         final int height = getHeight();
         if (videoWidth <= 0 || videoHeight <= 0 || width == 0 || height == 0) return;
 
-        final float scale = Math.max((float) width / videoWidth, (float) height / videoHeight);
+        // Show all of a portrait Spotify Canvas in the full-player page. Apple artwork keeps the
+        // original center-crop behavior used for square album covers.
+        final float scale = playerBackground
+                ? Math.min((float) width / videoWidth, (float) height / videoHeight)
+                : Math.max((float) width / videoWidth, (float) height / videoHeight);
         Matrix matrix = new Matrix();
         matrix.setScale(videoWidth * scale / width, videoHeight * scale / height, width / 2f, height / 2f);
         setTransform(matrix);
