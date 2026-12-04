@@ -6,18 +6,20 @@
 package app.morphe.extension.music.patches.applemusicartwork;
 
 import android.content.Context;
+import android.text.Html;
+import android.text.Spanned;
+import android.preference.Preference;
 import android.util.AttributeSet;
 
-import app.morphe.extension.shared.settings.preference.URLLinkPreference;
-
-/** Opens Archimetrix's GitHub profile from the motion artwork info dialog. */
+/** Provides formatted motion-artwork information with an inline GitHub link. */
 @SuppressWarnings("unused")
-public final class MotionArtworkAboutPreference extends URLLinkPreference {
-    {
-        externalURL = "https://github.com/Archimetrix";
-    }
-
+public final class MotionArtworkAboutPreference extends Preference {
     public MotionArtworkAboutPreference(Context context, AttributeSet attrs) {
         super(context, attrs);
+        CharSequence summary = getSummary();
+        if (summary != null) {
+            Spanned formattedSummary = Html.fromHtml(summary.toString(), Html.FROM_HTML_MODE_LEGACY);
+            setSummary(formattedSummary);
+        }
     }
 }

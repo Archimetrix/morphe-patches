@@ -61,10 +61,10 @@ val appleMusicArtworkPatch = patch(
                         preferences = setOf(
                             NonInteractivePreference(
                                 key = "morphe_music_motion_artwork_about",
-                                titleKey = "morphe_music_motion_artwork_credit_title",
+                                titleKey = null,
                                 summaryKey = "morphe_music_motion_artwork_about_summary",
                                 tag = "app.morphe.extension.music.patches.applemusicartwork.MotionArtworkAboutPreference",
-                                selectable = true
+                                selectable = false
                             )
                         )
                     )
