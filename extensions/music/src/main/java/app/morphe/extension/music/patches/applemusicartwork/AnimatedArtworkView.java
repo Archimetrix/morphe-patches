@@ -83,7 +83,10 @@ final class AnimatedArtworkView extends TextureView
         AnimatedArtworkView view = new AnimatedArtworkView(thumbnail, parent, playerPage, file, true);
         // Hide immediately so the still thumbnail cannot cover the first Canvas frames.
         thumbnail.setVisibility(INVISIBLE);
-        parent.addView(view, parent.indexOfChild(thumbnail) + 1, new ViewGroup.LayoutParams(1, 1));
+        // Let the host convert this to its own LayoutParams subclass (FrameLayout expects
+        // MarginLayoutParams during measurement).
+        parent.addView(view, parent.indexOfChild(thumbnail) + 1,
+                new ViewGroup.LayoutParams(thumbnail.getLayoutParams()));
         view.disableClippingTo(playerPage);
         view.positionOverPlayerPage();
         return view;
@@ -230,8 +233,11 @@ final class AnimatedArtworkView extends TextureView
         page.getLocationInWindow(pageLocation);
         container.getLocationInWindow(hostLocation);
         ViewGroup.LayoutParams params = getLayoutParams();
-        if (params == null || params.width != page.getWidth() || params.height != page.getHeight()) {
-            setLayoutParams(new ViewGroup.LayoutParams(page.getWidth(), page.getHeight()));
+        if (params != null && (params.width != page.getWidth() || params.height != page.getHeight())) {
+            // Preserve the concrete LayoutParams subclass created by the parent ViewGroup.
+            params.width = page.getWidth();
+            params.height = page.getHeight();
+            setLayoutParams(params);
         }
         float x = pageLocation[0] - hostLocation[0] - getLeft() - container.getPaddingLeft();
         float y = pageLocation[1] - hostLocation[1] - getTop() - container.getPaddingTop();
