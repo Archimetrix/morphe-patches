@@ -1,4 +1,14 @@
 <resources>
+    <!-- layout.applemusicartwork.appleMusicArtworkPatch -->
+    <string-array name="morphe_music_motion_artwork_priority_entries">
+        <item>Spotify Canvas</item>
+        <item>Apple Music artwork</item>
+    </string-array>
+    <string-array name="morphe_music_motion_artwork_priority_entry_values">
+        <item>spotify</item>
+        <item>apple</item>
+    </string-array>
+
     <!-- layout.branding.customBrandingPatch -->
     <string-array name="morphe_custom_branding_name_entries">
         <!-- Original must be first. -->

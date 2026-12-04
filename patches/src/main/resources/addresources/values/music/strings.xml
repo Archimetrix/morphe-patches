@@ -669,8 +669,6 @@ The database is licensed under the ODC Open Database License (ODbL). Entries fro
     <string name="morphe_music_spotify_canvas_title">Spotify Canvas</string>
     <string name="morphe_music_spotify_canvas_summary">Shows Spotify Canvas as the full player background when available. Requires a Spotify token in the lyrics settings.</string>
     <string name="morphe_music_motion_artwork_priority_title">Animated artwork priority</string>
-    <string-array name="morphe_music_motion_artwork_priority_entries"><item>Spotify Canvas</item><item>Apple Music artwork</item></string-array>
-    <string-array name="morphe_music_motion_artwork_priority_entry_values"><item>spotify</item><item>apple</item></string-array>
 
     <!-- layout.lyrics.lyricsPatch -->
     <string name="morphe_music_lyrics_device_unavailable">Lyrics are not available for this device file.</string>

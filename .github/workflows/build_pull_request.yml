@@ -17,6 +17,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
       - name: Setup Java
         uses: actions/setup-java@v6
         with:
