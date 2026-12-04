@@ -13,6 +13,7 @@ import android.media.MediaMetadata;
 import android.media.session.PlaybackState;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.ImageView;
 
 import androidx.annotation.Nullable;
@@ -287,6 +288,12 @@ public final class AppleMusicArtworkPatch {
     @Nullable
     private static ViewGroup findPlayerPage(@Nullable ImageView thumbnail) {
         if (thumbnail == null || PLAYER_PAGE_ID == 0) return null;
+
+        for (ViewParent parent = thumbnail.getParent(); parent instanceof View view; parent = view.getParent()) {
+            if (view.getId() == PLAYER_PAGE_ID && view instanceof ViewGroup group) {
+                return group;
+            }
+        }
 
         View playerPage = thumbnail.getRootView().findViewById(PLAYER_PAGE_ID);
         return playerPage instanceof ViewGroup group ? group : null;

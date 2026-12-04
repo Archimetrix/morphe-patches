@@ -13,6 +13,7 @@ import android.graphics.SurfaceTexture;
 import android.media.MediaPlayer;
 import android.view.Surface;
 import android.view.TextureView;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.ImageView;
@@ -23,6 +24,8 @@ import java.io.File;
 import java.io.IOException;
 
 import app.morphe.extension.shared.Logger;
+import app.morphe.extension.shared.ResourceType;
+import app.morphe.extension.shared.ResourceUtils;
 
 /**
  * Plays an artwork video in a loop over the player artwork, while the player artwork is shown
@@ -32,11 +35,15 @@ import app.morphe.extension.shared.Logger;
 final class AnimatedArtworkView extends TextureView
         implements TextureView.SurfaceTextureListener, ViewTreeObserver.OnPreDrawListener {
 
+    private static final int MINI_PLAYER_ID = ResourceUtils.getIdentifier(ResourceType.ID, "mini_player");
+
     private final ImageView thumbnail;
     private final ViewGroup container;
     private final File file;
     private final boolean playerBackground;
     private final int originalThumbnailVisibility;
+    @Nullable
+    private View miniplayer;
 
     @Nullable
     private MediaPlayer player;
@@ -64,6 +71,8 @@ final class AnimatedArtworkView extends TextureView
     /** Adds a Spotify Canvas behind the full player controls, spanning the player page. */
     static AnimatedArtworkView addPlayerBackground(ImageView thumbnail, ViewGroup playerPage, File file) {
         AnimatedArtworkView view = new AnimatedArtworkView(thumbnail, playerPage, file, true);
+        // Hide immediately so the still thumbnail cannot cover the first Canvas frames.
+        thumbnail.setVisibility(INVISIBLE);
         playerPage.addView(view, 0, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return view;
@@ -76,6 +85,8 @@ final class AnimatedArtworkView extends TextureView
         this.file = file;
         this.playerBackground = playerBackground;
         this.originalThumbnailVisibility = thumbnail.getVisibility();
+        this.miniplayer = playerBackground && MINI_PLAYER_ID != 0
+                ? thumbnail.getRootView().findViewById(MINI_PLAYER_ID) : null;
 
         setOpaque(!playerBackground);
         setAlpha(0);
@@ -139,14 +150,20 @@ final class AnimatedArtworkView extends TextureView
     @Override
     public boolean onPreDraw() {
         try {
-            final int visibility = playerBackground ? container.getVisibility() : thumbnail.getVisibility();
+            final boolean collapsed = playerBackground && isMiniplayerCollapsed();
+            final int visibility = playerBackground
+                    ? (collapsed ? INVISIBLE : container.getVisibility())
+                    : thumbnail.getVisibility();
             if (getVisibility() != visibility) {
                 setVisibility(visibility);
                 updatePlayback();
             }
 
-            if (playerBackground && thumbnail.getVisibility() != INVISIBLE) {
-                thumbnail.setVisibility(INVISIBLE);
+            if (playerBackground) {
+                final int thumbnailVisibility = collapsed ? originalThumbnailVisibility : INVISIBLE;
+                if (thumbnail.getVisibility() != thumbnailVisibility) {
+                    thumbnail.setVisibility(thumbnailVisibility);
+                }
             }
 
             final float alpha = rendering ? (playerBackground ? 1f : thumbnail.getAlpha()) : 0;
@@ -157,6 +174,17 @@ final class AnimatedArtworkView extends TextureView
             Logger.printException(() -> "onPreDraw failure", ex);
         }
         return true;
+    }
+
+    /** Mirrors the miniplayer's collapsed-state check so its normal artwork returns on minimize. */
+    private boolean isMiniplayerCollapsed() {
+        View miniplayer = this.miniplayer;
+        if (miniplayer == null && MINI_PLAYER_ID != 0) {
+            miniplayer = container.getRootView().findViewById(MINI_PLAYER_ID);
+            this.miniplayer = miniplayer;
+        }
+        return miniplayer != null && miniplayer.isShown()
+                && miniplayer.getAlpha() >= 0.85f && miniplayer.getHeight() > 0;
     }
 
     @Override
