@@ -51,6 +51,7 @@ final class AnimatedArtworkView extends TextureView
     private List<ViewGroup> clippingHosts;
     private List<Boolean> clippingChildren;
     private List<Boolean> clippingPadding;
+    private List<Boolean> clippingOutline;
     @Nullable
     private View miniplayer;
 
@@ -202,12 +203,17 @@ final class AnimatedArtworkView extends TextureView
                 clippingHosts = new ArrayList<>();
                 clippingChildren = new ArrayList<>();
                 clippingPadding = new ArrayList<>();
+                clippingOutline = new ArrayList<>();
             }
             clippingHosts.add(group);
             clippingChildren.add(group.getClipChildren());
             clippingPadding.add(group.getClipToPadding());
+            clippingOutline.add(group.getClipToOutline());
             group.setClipChildren(false);
             group.setClipToPadding(false);
+            // Rounded artwork containers can clip a child to their outline even when
+            // clipChildren is disabled. The Canvas must escape that square thumbnail mask.
+            group.setClipToOutline(false);
             if (group == page) break;
             parent = group.getParent();
         }
@@ -218,10 +224,12 @@ final class AnimatedArtworkView extends TextureView
             for (int i = 0; i < clippingHosts.size(); i++) {
                 clippingHosts.get(i).setClipChildren(clippingChildren.get(i));
                 clippingHosts.get(i).setClipToPadding(clippingPadding.get(i));
+                clippingHosts.get(i).setClipToOutline(clippingOutline.get(i));
             }
             clippingHosts = null;
             clippingChildren = null;
             clippingPadding = null;
+            clippingOutline = null;
         }
     }
 
