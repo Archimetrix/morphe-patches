@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - "**"
+      - dev
   pull_request:
     branches:
       - dev
@@ -31,9 +31,6 @@ jobs:
 
       - name: Cache Gradle
         uses: burrunan/gradle-cache-action@v3
-
-      - name: Make Gradle wrapper executable
-        run: chmod +x gradlew
 
       - name: Test
         timeout-minutes: 30
