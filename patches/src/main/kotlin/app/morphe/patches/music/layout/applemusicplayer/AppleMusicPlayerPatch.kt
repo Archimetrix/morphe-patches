@@ -10,9 +10,12 @@ import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.patch.patch
 import app.morphe.patches.music.layout.animatedartwork.PlayerThumbnailFingerprint
 import app.morphe.patches.music.misc.extension.sharedExtensionPatch
+import app.morphe.patches.music.misc.settings.PreferenceScreen
+import app.morphe.patches.music.misc.settings.settingsPatch
 import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
 import app.morphe.patches.music.video.mode.AudioVideoToggleFingerprint
 import app.morphe.patches.music.video.mode.audioVideoModePatch
+import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
@@ -25,10 +28,14 @@ val appleMusicPlayerPatch = patch(
     name = "Morphe Player - Apple Music Player",
     description = "Shows song artwork as a full-width Apple Music-style player backdrop with a smooth lower fade."
 ) {
-    dependsOn(sharedExtensionPatch, audioVideoModePatch)
+    dependsOn(sharedExtensionPatch, settingsPatch, audioVideoModePatch)
     compatibleWith(COMPATIBILITY_YOUTUBE_MUSIC)
 
     execute {
+        PreferenceScreen.PLAYER.addPreferences(
+            SwitchPreference("morphe_music_apple_player", summary = true)
+        )
+
         PlayerThumbnailFingerprint.let {
             // Other player patches can insert instructions in this constructor after the
             // fingerprint is resolved. Find the actual field write again in the live method.

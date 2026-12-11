@@ -671,6 +671,10 @@ The database is licensed under the ODC Open Database License (ODbL). Entries fro
     <!-- layout.animatedartwork.animatedArtworkPatch -->
     <string name="morphe_music_animated_artwork_screen_title">Animated artwork</string>
     <string name="morphe_music_animated_artwork_screen_summary">Show the animated artwork of Spotify, Apple Music and Yandex Music in the player</string>
+
+    <!-- layout.applemusicplayer.appleMusicPlayerPatch -->
+    <string name="morphe_music_apple_player_title">Apple Music player</string>
+    <string name="morphe_music_apple_player_summary">Show song artwork across the top of the player with a smooth fade. Music videos keep the standard player.</string>
     <string name="morphe_music_spotify_canvas_title">Spotify Canvas</string>
     <string name="morphe_music_spotify_canvas_summary">Shows the Spotify Canvas of the song as the background of the player, if the song has one. Requires a Spotify token</string>
     <string name="morphe_music_animated_artwork_spotify_token_title">Spotify token</string>

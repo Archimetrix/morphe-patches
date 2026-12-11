@@ -6,6 +6,7 @@
 package app.morphe.extension.music.patches.applemusicplayer;
 
 import android.annotation.SuppressLint;
+import android.graphics.Path;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
@@ -13,6 +14,7 @@ import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -23,8 +25,11 @@ import android.widget.ImageView;
 import androidx.annotation.Nullable;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
 
 import app.morphe.extension.music.shared.AudioVideoModeAccess;
+import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceType;
 import app.morphe.extension.shared.ResourceUtils;
@@ -37,6 +42,9 @@ public final class AppleMusicPlayerPatch {
     private static final float MIN_PLAYER_HEIGHT = 0.5f;
     private static WeakReference<AudioVideoModeAccess> modeRef = new WeakReference<>(null);
     private static WeakReference<BackdropView> backdropRef = new WeakReference<>(null);
+
+    private record ClipState(ViewGroup group, boolean clipChildren, boolean clipToPadding,
+                             boolean clipToOutline) {}
 
     private AppleMusicPlayerPatch() {}
 
@@ -84,12 +92,28 @@ public final class AppleMusicPlayerPatch {
     private static final class BackdropView extends ImageView implements ViewTreeObserver.OnPreDrawListener {
         private final ImageView thumbnail;
         private final float originalAlpha;
+        @Nullable private List<ClipState> clipStates;
         @Nullable private Drawable sourceArt;
         private int fadeColor = Color.TRANSPARENT;
         private final GradientDrawable fade = makeFade();
         private final ViewOutlineProvider topCorners = new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(18));
+                float width = view.getWidth();
+                float height = view.getHeight();
+                float radius = dp(18);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Path path = new Path();
+                    path.moveTo(0, radius);
+                    path.quadTo(0, 0, radius, 0);
+                    path.lineTo(width - radius, 0);
+                    path.quadTo(width, 0, width, radius);
+                    path.lineTo(width, height);
+                    path.lineTo(0, height);
+                    path.close();
+                    outline.setConvexPath(path);
+                } else {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+                }
             }
         };
 
@@ -119,9 +143,11 @@ public final class AppleMusicPlayerPatch {
         }
 
         void updateMode(boolean audio) {
-            setVisibility(audio ? VISIBLE : GONE);
-            thumbnail.setAlpha(audio ? 0f : originalAlpha);
-            if (audio) requestLayout();
+            boolean enabled = audio && Settings.APPLE_MUSIC_PLAYER.get();
+            setVisibility(enabled ? VISIBLE : GONE);
+            thumbnail.setAlpha(enabled ? 0f : originalAlpha);
+            if (!enabled) setParentClipping(true, null);
+            else requestLayout();
         }
 
         void restoreThumbnail() {
@@ -130,7 +156,12 @@ public final class AppleMusicPlayerPatch {
 
         @Override public boolean onPreDraw() {
             try {
-                if (!isAudioMode()) return true;
+                if (!Settings.APPLE_MUSIC_PLAYER.get() || !isAudioMode()) {
+                    setVisibility(GONE);
+                    thumbnail.setAlpha(originalAlpha);
+                    setParentClipping(true, null);
+                    return true;
+                }
                 Drawable art = thumbnail.getDrawable();
                 if (sourceArt != art) {
                     sourceArt = art;
@@ -142,9 +173,11 @@ public final class AppleMusicPlayerPatch {
                         || page.getHeight() < page.getRootView().getHeight() * MIN_PLAYER_HEIGHT) {
                     setVisibility(GONE);
                     thumbnail.setAlpha(originalAlpha);
+                    setParentClipping(true, null);
                     return true;
                 }
 
+                setParentClipping(false, page);
                 setVisibility(VISIBLE);
                 if (thumbnail.getAlpha() != 0f) thumbnail.setAlpha(0f);
                 ViewGroup.LayoutParams params = getLayoutParams();
@@ -193,6 +226,32 @@ public final class AppleMusicPlayerPatch {
 
         private int withAlpha(int color, float alpha) {
             return Color.argb(Math.round(255 * alpha), Color.red(color), Color.green(color), Color.blue(color));
+        }
+
+        private void setParentClipping(boolean clip, @Nullable ViewGroup page) {
+            if (clip) {
+                List<ClipState> states = clipStates;
+                if (states == null) return;
+                clipStates = null;
+                for (ClipState state : states) {
+                    state.group().setClipChildren(state.clipChildren());
+                    state.group().setClipToPadding(state.clipToPadding());
+                    state.group().setClipToOutline(state.clipToOutline());
+                }
+                return;
+            }
+
+            if (clipStates != null || page == null) return;
+            List<ClipState> states = new ArrayList<>();
+            for (ViewParent parent = getParent(); parent instanceof ViewGroup group; parent = group.getParent()) {
+                states.add(new ClipState(group, group.getClipChildren(), group.getClipToPadding(),
+                        group.getClipToOutline()));
+                group.setClipChildren(false);
+                group.setClipToPadding(false);
+                group.setClipToOutline(false);
+                if (group == page) break;
+            }
+            clipStates = states;
         }
 
         private float dp(float value) {
