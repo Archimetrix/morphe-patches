@@ -14,6 +14,7 @@ import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
 import app.morphe.patches.music.video.mode.AudioVideoToggleFingerprint
 import app.morphe.patches.music.video.mode.audioVideoModePatch
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 
 private const val EXTENSION_CLASS =
@@ -29,7 +30,17 @@ val appleMusicPlayerPatch = patch(
 
     execute {
         PlayerThumbnailFingerprint.let {
-            val index = it.instructionMatches.last().index
+            // Other player patches can insert instructions in this constructor after the
+            // fingerprint is resolved. Find the actual field write again in the live method.
+            val artworkField = it.instructionMatches.last().fieldReference
+            val instructions = it.method.implementation?.instructions
+                ?: error("Player thumbnail constructor has no implementation")
+            val index = instructions.indexOfFirst { instruction ->
+                instruction.opcode == Opcode.IPUT_OBJECT
+                        && instruction is ReferenceInstruction
+                        && instruction.reference == artworkField
+            }
+            check(index >= 0) { "Could not find the player thumbnail field write" }
             val register = it.method.getInstruction<TwoRegisterInstruction>(index).registerA
             it.method.addInstruction(
                 index + 1,
