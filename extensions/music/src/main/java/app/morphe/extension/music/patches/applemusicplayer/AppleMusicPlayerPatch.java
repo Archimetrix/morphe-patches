@@ -121,7 +121,9 @@ public final class AppleMusicPlayerPatch {
             super(thumbnail.getContext());
             this.thumbnail = thumbnail;
             this.originalAlpha = thumbnail.getAlpha();
-            setScaleType(ScaleType.CENTER_CROP);
+            // Keep the complete square/portrait cover visible. Center-crop here made it
+            // look enlarged compared with the original thumbnail.
+            setScaleType(ScaleType.FIT_CENTER);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             setClickable(false);
             setFocusable(false);
@@ -180,10 +182,17 @@ public final class AppleMusicPlayerPatch {
                 setParentClipping(false, page);
                 setVisibility(VISIBLE);
                 if (thumbnail.getAlpha() != 0f) thumbnail.setAlpha(0f);
+                float aspectRatio = art != null && art.getIntrinsicWidth() > 0
+                        && art.getIntrinsicHeight() > 0
+                        ? (float) art.getIntrinsicHeight() / art.getIntrinsicWidth()
+                        : 1f;
+                int artworkHeight = Math.max(1, Math.min(
+                        Math.round(page.getWidth() * aspectRatio),
+                        Math.round(page.getHeight() * 0.62f)));
                 ViewGroup.LayoutParams params = getLayoutParams();
-                if (params.width != page.getWidth() || params.height != page.getHeight()) {
+                if (params.width != page.getWidth() || params.height != artworkHeight) {
                     params.width = page.getWidth();
-                    params.height = page.getHeight();
+                    params.height = artworkHeight;
                     setLayoutParams(params);
                 }
                 int[] pagePos = new int[2];
