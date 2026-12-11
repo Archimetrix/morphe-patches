@@ -102,6 +102,8 @@ var is_21_32_or_greater : Boolean by Delegates.notNull()
     private set
 var is_21_33_or_greater : Boolean by Delegates.notNull()
     private set
+var is_21_34_or_greater : Boolean by Delegates.notNull()
+    private set
 var is_21_35_or_greater : Boolean by Delegates.notNull()
     private set
 var is_21_36_or_greater : Boolean by Delegates.notNull()
@@ -125,6 +127,10 @@ var is_21_45_or_greater : Boolean by Delegates.notNull()
 var is_21_46_or_greater : Boolean by Delegates.notNull()
     private set
 var is_21_47_or_greater : Boolean by Delegates.notNull()
+    private set
+var is_21_49_or_greater : Boolean by Delegates.notNull()
+    private set
+var is_21_50_or_greater : Boolean by Delegates.notNull()
     private set
 
 val versionCheckPatch = patch {
@@ -181,6 +187,7 @@ val versionCheckPatch = patch {
         is_21_31_or_greater = isEqualsOrGreaterThan("21.31.000")
         is_21_32_or_greater = isEqualsOrGreaterThan("21.32.0")
         is_21_33_or_greater = isEqualsOrGreaterThan("21.33.000")
+        is_21_34_or_greater = isEqualsOrGreaterThan("21.34.000")
         is_21_35_or_greater = isEqualsOrGreaterThan("21.35.000")
         is_21_36_or_greater = isEqualsOrGreaterThan("21.36.00")
         is_21_38_or_greater = isEqualsOrGreaterThan("21.38.000")
@@ -193,5 +200,7 @@ val versionCheckPatch = patch {
         is_21_45_or_greater = isEqualsOrGreaterThan("21.45.00")
         is_21_46_or_greater = isEqualsOrGreaterThan("21.46.000")
         is_21_47_or_greater = isEqualsOrGreaterThan("21.47.000")
+        is_21_49_or_greater = isEqualsOrGreaterThan("21.49.000")
+        is_21_50_or_greater = isEqualsOrGreaterThan("21.50.000")
     }
 }

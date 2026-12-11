@@ -13,7 +13,6 @@ package app.morphe.patches.music.layout.buttons.navigation
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.patch.classDefBy
 import app.morphe.patcher.patch.mutableClassDefBy
@@ -21,23 +20,22 @@ import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceXml
 import app.morphe.patcher.resource.ResourceType
 import app.morphe.patcher.resource.resourceId
-import app.morphe.patcher.util.findFreeRegister
-import app.morphe.patcher.util.p0Register
+import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patches.music.layout.miniplayer.miniplayerColorHookPatch
 import app.morphe.patches.music.misc.extension.sharedExtensionPatch
-import app.morphe.patches.music.misc.mediasession.addSetPlaybackStateHook
-import app.morphe.patches.music.misc.mediasession.mediaSessionHookPatch
 import app.morphe.patches.music.misc.playservice.is_9_38_or_greater
 import app.morphe.patches.music.misc.playservice.is_9_39_or_greater
 import app.morphe.patches.music.misc.playservice.versionCheckPatch
 import app.morphe.patches.music.misc.settings.PreferenceScreen
 import app.morphe.patches.music.misc.settings.settingsPatch
 import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
+import app.morphe.patches.music.shared.MUSIC_PLAYBACK_CONTROLS_TIME_BAR_CLASS_TYPE
 import app.morphe.patches.shared.misc.fix.proto.fixProtoLibraryPatch
+import app.morphe.patches.shared.misc.mediasession.addSetPlaybackStateHook
+import app.morphe.patches.shared.misc.mediasession.mediaSessionHookPatch
 import app.morphe.patches.shared.misc.settings.preference.NonInteractivePreference
 import app.morphe.patches.shared.misc.settings.preference.PreferenceScreenPreference
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
-import app.morphe.util.addInstructionsAtControlFlowLabel
 import app.morphe.util.findInstructionIndicesReversedOrThrow
 import app.morphe.util.indexOfFirstInstructionOrThrow
 import app.morphe.util.indexOfFirstLiteralInstructionOrThrow
@@ -53,8 +51,6 @@ private const val EXTENSION_CLASS = "Lapp/morphe/extension/music/patches/Navigat
 private const val EXTENSION_GLASS_CLASS = "Lapp/morphe/extension/music/patches/MusicGlassNavigationBar;"
 private const val EXTENSION_GLASS_MINIPLAYER_CLASS = "Lapp/morphe/extension/music/patches/MusicGlassMiniplayer;"
 private const val EXTENSION_TIME_BAR_INTERFACE = $$"Lapp/morphe/extension/music/patches/MusicGlassMiniplayer$TimeBar;"
-private const val MUSIC_PLAYBACK_CONTROLS_TIME_BAR_CLASS =
-    "Lcom/google/android/apps/youtube/music/watchpage/MusicPlaybackControlsTimeBar;"
 
 val navigationBarPatch = patch(
     name = "Navigation bar",
@@ -75,7 +71,7 @@ val navigationBarPatch = patch(
     compatibleWith(COMPATIBILITY_YOUTUBE_MUSIC)
 
     execute {
-        PreferenceScreen.GENERAL.addPreferences(
+        PreferenceScreen.NAVIGATION.addPreferences(
             PreferenceScreenPreference(
                 key = "morphe_navigation_bar_screen",
                 sorting = PreferenceScreenPreference.Sorting.UNSORTED,
@@ -85,11 +81,11 @@ val navigationBarPatch = patch(
                     SwitchPreference("morphe_music_hide_navigation_bar_explore_button"),
                     SwitchPreference("morphe_music_hide_navigation_bar_library_button"),
                     SwitchPreference("morphe_music_hide_navigation_bar_upgrade_button"),
-                    SwitchPreference("morphe_music_show_navigation_bar_settings_button"),
-                    SwitchPreference("morphe_music_show_navigation_bar_settings_button_type", summary = true),
-                    SwitchPreference("morphe_music_hide_navigation_bar"),
-                    SwitchPreference("morphe_music_hide_navigation_bar_labels"),
-                    SwitchPreference("morphe_music_navigation_bar_glass", summary = true),
+                    SwitchPreference("morphe_music_show_navigation_bar_settings_button", titleKey = "morphe_show_settings_button_title"),
+                    SwitchPreference("morphe_music_show_navigation_bar_settings_button_type", titleKey = "morphe_show_settings_button_type_title", summary = true),
+                    SwitchPreference("morphe_music_hide_navigation_bar", titleKey = "morphe_hide_navigation_bar_title"),
+                    SwitchPreference("morphe_music_hide_navigation_bar_labels", titleKey = "morphe_hide_navigation_button_labels_title"),
+                    SwitchPreference("morphe_music_navigation_bar_glass", titleKey = "morphe_navigation_bar_glass_title", summary = true),
                     // Height, width, button spacing, opacity and rim brightness, with a preview.
                     NonInteractivePreference(
                         key = "morphe_music_navigation_bar_glass_height",
@@ -98,6 +94,8 @@ val navigationBarPatch = patch(
                         tag = "app.morphe.extension.music.settings.preference.MusicGlassNavigationBarPreference",
                         selectable = true
                     ),
+                    SwitchPreference("morphe_music_navigation_bar_glass_full_width", summary = true),
+                    SwitchPreference("morphe_music_navigation_bar_glass_round", summary = true),
                     NonInteractivePreference(
                         key = "morphe_music_navigation_bar_glass_blur",
                         tag = "app.morphe.extension.shared.settings.preference.SeekBarPreference"
@@ -109,8 +107,9 @@ val navigationBarPatch = patch(
             )
         )
 
-        PreferenceScreen.addMiniplayerPreferences(
+        PreferenceScreen.MINIPLAYER.addPreferences(
             SwitchPreference("morphe_music_miniplayer_glass", summary = true),
+            SwitchPreference("morphe_music_miniplayer_glass_merge_navigation_bar", summary = true),
             // Corner radius, artwork padding, rim brightness and opacity, with a preview.
             NonInteractivePreference(
                 key = "morphe_music_miniplayer_glass_corner_radius",
@@ -144,7 +143,7 @@ val navigationBarPatch = patch(
 
         // The time bars of the player and of the miniplayer share an obfuscated class. The time bar
         // of the miniplayer has no id, so the class is marked for the glass miniplayer to find it.
-        val timeBarClass = classDefBy(MUSIC_PLAYBACK_CONTROLS_TIME_BAR_CLASS).superclass!!
+        val timeBarClass = classDefBy(MUSIC_PLAYBACK_CONTROLS_TIME_BAR_CLASS_TYPE).superclass!!
         mutableClassDefBy(timeBarClass).interfaces.add(EXTENSION_TIME_BAR_INTERFACE)
 
         TabLayoutTextFingerprint.let {
@@ -238,6 +237,21 @@ val navigationBarPatch = patch(
             }
         }
 
+        // The glass navigation bar shows the indicator behind the button the app shows as selected.
+        NavigationButtonIconsFingerprint.let {
+            it.method.apply {
+                val selectedRegister = getInstruction<OneRegisterInstruction>(it.instructionMatches[1].index).registerA
+                val iconIndex = it.instructionMatches[4].index
+                val iconRegister = getInstruction<OneRegisterInstruction>(iconIndex).registerA
+
+                addInstruction(
+                    iconIndex + 1,
+                    "invoke-static { v$iconRegister, v$selectedRegister }, " +
+                            "$EXTENSION_GLASS_CLASS->navigationButtonIconSet(Landroid/view/View;Z)V"
+                )
+            }
+        }
+
         // The glass navigation bar leaves the room around the capsule clear, so the page is laid out
         // behind the bar, down to the bottom of the screen.
         WatchWhileLayoutOnMeasureFingerprint.let {
@@ -264,27 +278,27 @@ val navigationBarPatch = patch(
         val toolbarPreferences = setOf(
             SwitchPreference("morphe_music_hide_activity_button"),
             SwitchPreference("morphe_music_hide_ask_music_button"),
-            SwitchPreference("morphe_music_hide_cast_button"),
+            SwitchPreference("morphe_music_hide_cast_button", titleKey = "morphe_hide_cast_button_title"),
             SwitchPreference("morphe_music_hide_history_button"),
             SwitchPreference(
                 "morphe_music_hide_samples_button",
                 titleKey = "morphe_music_hide_navigation_bar_samples_button_title"
             ),
-            SwitchPreference("morphe_music_hide_search_button"),
+            SwitchPreference("morphe_music_hide_search_button", titleKey = "morphe_hide_search_button_title"),
             SwitchPreference("morphe_music_hide_sound_search_button"),
             SwitchPreference("morphe_music_hide_voice_search_button"),
             SwitchPreference(
                 "morphe_music_show_toolbar_settings_button",
-                titleKey = "morphe_music_show_navigation_bar_settings_button_title"
+                titleKey = "morphe_show_settings_button_title"
             ),
             SwitchPreference(
                 "morphe_music_show_toolbar_settings_button_type",
-                titleKey = "morphe_music_show_navigation_bar_settings_button_type_title",
+                titleKey = "morphe_show_settings_button_type_title",
                 summaryKey = "morphe_music_show_navigation_bar_settings_button_type_summary"
             )
         )
 
-        PreferenceScreen.GENERAL.addPreferences(
+        PreferenceScreen.NAVIGATION.addPreferences(
             PreferenceScreenPreference(
                 key = "morphe_toolbar_screen",
                 sorting = PreferenceScreenPreference.Sorting.UNSORTED,
@@ -393,19 +407,16 @@ val navigationBarPatch = patch(
                 val targetIndex = it.instructionMatches[1].index
                 val targetRegister = getInstruction<OneRegisterInstruction>(targetIndex).registerA
                 val optionalField = it.instructionMatches.last().fieldReference
-
-                // Before this point only the inflated layout and the image view are still in use.
                 val insertIndex = targetIndex + 1
-                val freeRegister = findFreeRegister(insertIndex, targetRegister, p0Register)
 
-                addInstructionsWithLabels(
+                addInstructions(
                     insertIndex,
                     """
-                        iget-object v$freeRegister, p0, $optionalField
-                        if-eqz v$freeRegister, :not_activity_button
-                        invoke-virtual { v$freeRegister }, ${optionalField.type}->isPresent()Z
-                        move-result v$freeRegister
-                        if-eqz v$freeRegister, :not_activity_button
+                        iget-object t0, p0, $optionalField
+                        if-eqz t0, :not_activity_button
+                        invoke-virtual { t0 }, ${optionalField.type}->isPresent()Z
+                        move-result t0
+                        if-eqz t0, :not_activity_button
                         invoke-static { v$targetRegister }, $EXTENSION_CLASS->hideActivityButton(Landroid/view/View;)V
                         :not_activity_button
                         nop
@@ -426,8 +437,8 @@ val navigationBarPatch = patch(
                 addInstructions(
                     insertIndex,
                     """
-                        iget-object v$freeRegister, p0, ${classDef.type}->${rendererField.name}:$rendererType
-                        invoke-static { v$targetRegister, v$freeRegister }, $EXTENSION_CLASS->hideTopBarButton(Landroid/view/View;Ljava/lang/Object;)V
+                        iget-object t0, p0, ${classDef.type}->${rendererField.name}:$rendererType
+                        invoke-static { v$targetRegister, t0 }, $EXTENSION_CLASS->hideTopBarButton(Landroid/view/View;Ljava/lang/Object;)V
                     """
                 )
             }

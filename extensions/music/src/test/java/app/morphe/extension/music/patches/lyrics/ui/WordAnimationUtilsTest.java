@@ -8,11 +8,15 @@
 package app.morphe.extension.music.patches.lyrics.ui;
 
 import org.junit.Assert;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
+import app.morphe.extension.music.patches.lyrics.LyricsTestEnv;
+import app.morphe.extension.music.patches.lyrics.romanizers.ThaiCharacterCluster;
 import app.morphe.extension.music.patches.lyrics.ui.WordAnimationUtils.AlignedSyllable;
 import app.morphe.extension.music.patches.lyrics.ui.WordAnimationUtils.MergedRomanCluster;
 import app.morphe.extension.music.patches.lyrics.ui.WordAnimationUtils.MergedRuby;
@@ -20,8 +24,106 @@ import app.morphe.extension.music.patches.lyrics.ui.WordAnimationUtils.Reconstru
 import app.morphe.extension.music.patches.lyrics.ui.WordAnimationUtils.VisualCluster;
 import app.morphe.extension.music.patches.lyrics.ui.WordAnimationUtils.WipeResult;
 import app.morphe.extension.music.patches.lyrics.ui.WordAnimationUtils.WordTimestamp;
+import app.morphe.extension.music.settings.Settings.WordHighlightMode;
 
 public class WordAnimationUtilsTest {
+
+    @BeforeClass
+    public static void bootstrapSettings() {
+        LyricsTestEnv.bootstrap();
+    }
+
+    @Test
+    public void thaiBreakFallsOnCharacterClusterBoundary() {
+        // Thai has no spaces, so the wrap finder must accept a TCC boundary as a legal line break;
+        // otherwise no break is inserted and the expanded romaji runs off the right edge.
+        String text = "สวัสดีภาษาไทย";
+        Set<Integer> ends = ThaiCharacterCluster.endPositions(text);
+        Integer brk = WordAnimationUtils.findSafeBreakOffsetOrNull(text, 4, 0);
+        Assert.assertNotNull(brk);
+        Assert.assertTrue(brk > 0);
+        Assert.assertTrue("break must land on a TCC boundary, not inside a vowel/tone cluster",
+                ends.contains(brk));
+    }
+
+    @Test
+    public void thaiBreakWalksBackToPreviousClusterBoundary() {
+        String text = "กรุงเทพมหานคร";
+        Set<Integer> ends = ThaiCharacterCluster.endPositions(text);
+        Integer brk = WordAnimationUtils.findSafeBreakOffsetOrNull(text, 3, 0);
+        Assert.assertNotNull(brk);
+        Assert.assertTrue(brk > 0);
+        Assert.assertTrue(ends.contains(brk));
+    }
+
+    @Test
+    public void cjkAndSpaceBreaksAreUnchanged() {
+        Integer cjk = WordAnimationUtils.findSafeBreakOffsetOrNull("你好世界", 2, 0);
+        Assert.assertNotNull(cjk);
+        Assert.assertEquals(Integer.valueOf(2), cjk);
+        Integer spaced = WordAnimationUtils.findSafeBreakOffsetOrNull("hello world", 6, 0);
+        Assert.assertNotNull(spaced);
+        Assert.assertEquals(Integer.valueOf(6), spaced);
+    }
+
+    @Test
+    public void shapingWordRangesKeepDifferentWordGroupsSeparate() {
+        // Thai syllables are written without spaces, so a shaping pass that only looked at
+        // whitespace used to merge them and erase their ICU word ids.
+        List<WordTimestamp> words = List.of(
+                new WordTimestamp("กำ", 0.0, 1.0, false, false, null, null, 0),
+                new WordTimestamp("ลัง", 1.0, 2.0, false, false, null, null, 1),
+                new WordTimestamp("รัก", 2.0, 3.0, false, false, null, null, 2));
+        List<int[]> ranges = WordAnimationUtils.shapingWordRanges(words);
+        Assert.assertEquals(3, ranges.size());
+        for (int[] range : ranges) {
+            Assert.assertEquals(range[0], range[1]);
+        }
+        List<WordTimestamp> shaped = WordAnimationUtils.mergeShapingWords(words, ranges);
+        Assert.assertEquals(3, shaped.size());
+        Assert.assertEquals(0, shaped.get(0).wordGroup());
+        Assert.assertEquals(1, shaped.get(1).wordGroup());
+        Assert.assertEquals(2, shaped.get(2).wordGroup());
+    }
+
+    @Test
+    public void karaokeSwitchesByWordGroupForUnspacedAndCjkScripts() {
+        app.morphe.extension.music.settings.Settings.LYRICS_WORD_ANIMATION_MODE.save(
+                app.morphe.extension.music.settings.Settings.WORD_ANIM_KARAOKE);
+        try {
+            // Thai: three syllables written without spaces, each its own ICU word.
+            List<AlignedSyllable> thai = List.of(
+                    new AlignedSyllable(new WordTimestamp("กำ", 0.0, 0.1, false, false, null, null, 0), 0, 2),
+                    new AlignedSyllable(new WordTimestamp("ลัง", 0.1, 0.2, false, false, null, null, 1), 2, 4),
+                    new AlignedSyllable(new WordTimestamp("รัก", 0.2, 0.3, false, false, null, null, 2), 4, 6));
+            List<ReconstructedWord> thaiWords = WordAnimationUtils.buildReconstructedWords(thai, "กำลังรัก");
+            Assert.assertEquals(3, thaiWords.size());
+            long[][] thaiWindows = WordAnimationUtils.wordWindowsForSyllables(thai);
+            Assert.assertArrayEquals(new long[]{0, 100, 200}, thaiWindows[0]);
+            Assert.assertArrayEquals(new long[]{100, 200, 300}, thaiWindows[1]);
+
+            // CJK: one word per character, so karaoke must not merge the run.
+            List<AlignedSyllable> cjk = syllableLine("你我他", new int[]{0, 1, 2});
+            List<ReconstructedWord> cjkWords = WordAnimationUtils.buildReconstructedWords(cjk, "你我他");
+            Assert.assertEquals(3, cjkWords.size());
+            long[][] cjkWindows = WordAnimationUtils.wordWindowsForSyllables(cjk);
+            Assert.assertArrayEquals(new long[]{0, 10, 20}, cjkWindows[0]);
+            Assert.assertArrayEquals(new long[]{10, 20, 30}, cjkWindows[1]);
+        } finally {
+            app.morphe.extension.music.settings.Settings.LYRICS_WORD_ANIMATION_MODE.resetToDefault();
+        }
+    }
+
+    @Test
+    public void testHighlightFractionAcrossAllFourModes() {
+        long start = 1000L, end = 2000L;
+        Assert.assertEquals(0f, WordAnimationUtils.highlightFraction(start, end, 990L, WordHighlightMode.SMOOTH), 0f);
+        Assert.assertEquals(0.5f, WordAnimationUtils.highlightFraction(start, end, 1500L, WordHighlightMode.SMOOTH), 0f);
+        Assert.assertEquals(0.5f, WordAnimationUtils.highlightFraction(start, end, 1500L, WordHighlightMode.SHARP), 0f);
+        Assert.assertEquals(1f, WordAnimationUtils.highlightFraction(start, end, 1500L, WordHighlightMode.CHARACTER), 0f);
+        Assert.assertEquals(1f, WordAnimationUtils.highlightFraction(start, end, 1500L, WordHighlightMode.KARAOKE), 0f);
+        Assert.assertEquals(1f, WordAnimationUtils.highlightFraction(start, end, 2000L, WordHighlightMode.SHARP), 0f);
+    }
 
     @Test
     public void testBidiStrippingAndScriptDetection() {
@@ -73,6 +175,38 @@ public class WordAnimationUtilsTest {
     }
 
     @Test
+    public void testReconstructedWordsFollowWordGroups() {
+        List<WordTimestamp> words = List.of(
+                new WordTimestamp("燦", 1.0, 1.2, false, false, null, null, 0),
+                new WordTimestamp("然", 1.2, 1.4, false, false, null, null, 0),
+                new WordTimestamp("と", 1.4, 1.5, false, false, null, null, 1),
+                new WordTimestamp("輝", 1.5, 1.7, false, false, null, null, 2),
+                new WordTimestamp("く", 1.7, 1.9, false, false, null, null, 2),
+                new WordTimestamp("街", 1.9, 2.1, false, false, null, null, 3));
+        String mainText = "燦然と輝く街";
+        List<AlignedSyllable> aligned = WordAnimationUtils.alignSyllablesForFormatting(words, mainText);
+
+        List<ReconstructedWord> rec = WordAnimationUtils.buildReconstructedWords(aligned, mainText);
+        Assert.assertEquals(4, rec.size());
+        Assert.assertEquals(2, rec.get(0).syllables().size());
+        Assert.assertEquals(1000L, rec.get(0).wordStartTimeMs());
+        Assert.assertEquals(1400L, rec.get(0).wordEndTimeMs());
+        Assert.assertEquals(1, rec.get(1).syllables().size());
+        Assert.assertEquals(1500L, rec.get(2).wordStartTimeMs());
+        Assert.assertEquals(1900L, rec.get(2).wordEndTimeMs());
+    }
+
+    @Test
+    public void testReconstructedWordDoesNotJoinUngroupedNeighbour() {
+        List<WordTimestamp> words = List.of(
+                new WordTimestamp("a", 1.0, 1.2, false, false, null, null, 0),
+                new WordTimestamp("b", 1.2, 1.4, false, false, null, null, -1));
+        List<AlignedSyllable> aligned = WordAnimationUtils.alignSyllablesForFormatting(words, "ab");
+        List<ReconstructedWord> rec = WordAnimationUtils.buildReconstructedWords(aligned, "ab");
+        Assert.assertEquals(2, rec.size());
+    }
+
+    @Test
     public void testComputeWipeLeadingEdgeGrowAndCrossSyllable() {
         VisualCluster vc0 = new VisualCluster(
                 0, 4, 0, 0f, 0f, 50f,
@@ -83,7 +217,7 @@ public class WordAnimationUtilsTest {
         // Leading edge grow ramp when localX < halfGradientWidth (gradientWidth = 20f, half = 10f, localX = 5f -> growWidth = 10.0f)
         WordAnimationUtils.computeWipe(
                 vc0, false, 0f, 200f, 0f, 50f,
-                0, 0, 5f, false, 0.25f, 20f, wipe);
+                0, 0, 5f, false, 0.25f, 20f, 0L, 0L, 0L, false, wipe);
         Assert.assertEquals(WordAnimationUtils.WIPE_BAND, wipe.mode);
         Assert.assertEquals(0f, wipe.bandStart, 0.001f);
         Assert.assertEquals(10.0f, wipe.bandEnd, 0.001f);
@@ -404,13 +538,34 @@ public class WordAnimationUtilsTest {
     @Test
     public void testShouldForceRomanPastWaitsForActiveFinishingSweep() {
         // Deactivating while still finishing the final word sweep must NOT force romaji past.
-        Assert.assertFalse(WordSweepAnimator.shouldForceRomanPast(false, false, true, true, true));
+        Assert.assertFalse(WordSweepAnimator.shouldForceRomanPast(false, false, true, true, true, WordHighlightMode.SMOOTH));
         // Once finishing completes while deactivating fade is still running, allow forcing past.
-        Assert.assertTrue(WordSweepAnimator.shouldForceRomanPast(false, false, true, false, true));
+        Assert.assertTrue(WordSweepAnimator.shouldForceRomanPast(false, false, true, false, true, WordHighlightMode.SMOOTH));
         // Explicit allSung always forces past.
-        Assert.assertTrue(WordSweepAnimator.shouldForceRomanPast(true, true, true, true, false));
+        Assert.assertTrue(WordSweepAnimator.shouldForceRomanPast(true, true, true, true, false, WordHighlightMode.SMOOTH));
         // Active line never forces past unless allSung.
-        Assert.assertFalse(WordSweepAnimator.shouldForceRomanPast(false, true, true, false, true));
+        Assert.assertFalse(WordSweepAnimator.shouldForceRomanPast(false, true, true, false, true, WordHighlightMode.SMOOTH));
+    }
+
+    @Test
+    public void testWordWindowsUseOneWindowPerWordGroup() {
+        List<AlignedSyllable> syllables = syllableLine("abc", new int[]{0, 0, 1});
+        long[][] windows = WordAnimationUtils.wordWindowsForSyllables(syllables);
+        // The first two syllables share word 0, so both layers see [0..20ms].
+        Assert.assertEquals(0L, windows[0][0]);
+        Assert.assertEquals(0L, windows[0][1]);
+        Assert.assertEquals(20L, windows[1][0]);
+        Assert.assertEquals(20L, windows[1][1]);
+        Assert.assertEquals(20L, windows[0][2]);
+        Assert.assertEquals(30L, windows[1][2]);
+    }
+
+    @Test
+    public void testKaraokeDoesNotForceRomanizationPastWhileLineEnds() {
+        final WordHighlightMode karaoke = WordHighlightMode.KARAOKE;
+        Assert.assertFalse(WordSweepAnimator.shouldForceRomanPast(false, false, true, false, true, karaoke));
+        Assert.assertFalse(WordSweepAnimator.shouldForceRomanPast(true, false, true, false, true, karaoke));
+        Assert.assertTrue(WordSweepAnimator.shouldForceRomanPast(true, true, true, true, false, karaoke));
     }
 
     @Test
@@ -435,7 +590,7 @@ public class WordAnimationUtilsTest {
         // Mid-line active syllable (not last of line): gradient band stays centered on curGX (no lineProg advance).
         WordAnimationUtils.computeWipe(
                 midCluster, false, 0f, 200f, 100f, 140f,
-                1, 0, 120f, false, 0.5f, 40f, out);
+                1, 0, 120f, false, 0.5f, 40f, 0L, 0L, 0L, false, out);
         Assert.assertEquals(WordAnimationUtils.WIPE_BAND, out.mode);
         Assert.assertEquals(0f, out.bandStart, 0.01f);
         Assert.assertEquals(40f, out.bandEnd, 0.01f);
@@ -443,7 +598,7 @@ public class WordAnimationUtilsTest {
         // Final syllable on line advances by activeSylProgress * halfGradientWidth (0.5 * 20 = 10px).
         WordAnimationUtils.computeWipe(
                 midCluster, false, 0f, 200f, 100f, 140f,
-                1, 0, 120f, true, 0.5f, 40f, out);
+                1, 0, 120f, true, 0.5f, 40f, 0L, 0L, 0L, false, out);
         Assert.assertEquals(WordAnimationUtils.WIPE_BAND, out.mode);
         Assert.assertEquals(10f, out.bandStart, 0.01f);
         Assert.assertEquals(50f, out.bandEnd, 0.01f);

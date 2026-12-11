@@ -114,10 +114,7 @@ internal fun installPlaylistRowPlayback(
     video.addPatchInterface(
         $$"Lapp/morphe/extension/youtube/patches/utils/FlyoutUtils$FlyoutMenuVideoIdInterface;",
         "patch_getVideoId",
-        """
-            iget-object v0, p0, $videoIdField
-            return-object v0
-        """
+        videoIdField
     )
 
     val ownedField = ImmutableField(
@@ -176,10 +173,7 @@ internal fun installPlaylistRowPlayback(
     listener.addPatchInterface(
         ROW_CLICK_INTERFACE,
         "patch_getQueueEndpoint",
-        """
-            iget-object v0, p0, $boundEndpoint
-            return-object v0
-        """
+        boundEndpoint
     )
 
     listOf(
@@ -198,7 +192,7 @@ internal fun installPlaylistRowPlayback(
     val listenerRegister = endpointRead.getInstruction<TwoRegisterInstruction>().registerB
     click.method.addInstruction(
         endpointRead.index + 1,
-        "invoke-static/range {v$listenerRegister .. v$listenerRegister}, " +
+        "invoke-static { v$listenerRegister }, " +
                 "$EXTENSION_CLASS->onRowClicked($ROW_CLICK_INTERFACE)V"
     )
 

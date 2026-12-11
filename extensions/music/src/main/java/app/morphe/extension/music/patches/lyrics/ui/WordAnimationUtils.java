@@ -37,7 +37,9 @@ import java.util.Map;
 import java.util.Set;
 
 import app.morphe.extension.music.patches.lyrics.model.LyricsLine;
+import app.morphe.extension.music.patches.lyrics.derive.LyricsTuningConfig;
 import app.morphe.extension.music.patches.lyrics.romanizers.ScriptDetector;
+import app.morphe.extension.music.patches.lyrics.romanizers.ThaiCharacterCluster;
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Utils;
 
@@ -46,11 +48,37 @@ public final class WordAnimationUtils {
     private WordAnimationUtils() {
     }
 
+    /** Lit fraction of a word at {@code nowMs} under the current style. */
+    public static float highlightFraction(long startMs, long endMs, long nowMs,
+                                          Settings.WordHighlightMode mode) {
+        if (nowMs <= startMs) return 0f;
+        if (nowMs >= endMs) return 1f;
+        long dur = Math.max(1L, endMs - startMs);
+        return switch (mode) {
+            // Smooth/sharp sweep; the gradient band is the caller's concern.
+            case SMOOTH, SHARP -> (float) (nowMs - startMs) / dur;
+            // Character/karaoke light the whole word at once.
+            case CHARACTER, KARAOKE -> 1f;
+        };
+    }
+
+    public static boolean karaokeWordActive(long wordStartMs, long wordEndMs, long nowMs,
+                                            boolean karaokeEnabled) {
+        if (!karaokeEnabled) return true;
+        // No reliable word timing (e.g. a cluster with no syllable): do not filter it out.
+        if (wordEndMs <= 0) return true;
+        return nowMs >= wordStartMs && nowMs < wordEndMs;
+    }
+
     public static final int WIPE_PAST = 0;
     public static final int WIPE_UNLIT = 1;
     public static final int WIPE_BAND = 2;
 
-    public static final float[] GRADIENT_STOPS = new float[]{0.0f, 0.1f, 0.9f, 1.0f};
+    public static float[] GRADIENT_STOPS = new float[]{0.0f, 0.1f, 0.9f, 1.0f};
+
+    public static void onTuningChanged() {
+        GRADIENT_STOPS = LyricsTuningConfig.get().gradient().stops();
+    }
 
     public record WordTimestamp(String text, double startTime, double endTime,
                                 boolean hasTrailingSpace, boolean isBackground,
@@ -328,6 +356,7 @@ public final class WordAnimationUtils {
         private float cachedEnd = Float.NaN;
         private int cachedLit = 0;
         private int cachedUnlit = 0;
+        private long cachedRevision = -1L;
         private final int[] shaderColors = new int[4];
         @Nullable
         private LinearGradient cachedShader = null;
@@ -336,6 +365,7 @@ public final class WordAnimationUtils {
             if (cachedShader != null
                     && litColor == cachedLit
                     && unlitColor == cachedUnlit
+                    && cachedRevision == LyricsTuningConfig.revision()
                     && Math.abs(bStart - cachedStart) < 0.05f
                     && Math.abs(bEnd - cachedEnd) < 0.05f) {
                 return cachedShader;
@@ -344,6 +374,7 @@ public final class WordAnimationUtils {
             cachedEnd = bEnd;
             cachedLit = litColor;
             cachedUnlit = unlitColor;
+            cachedRevision = LyricsTuningConfig.revision();
             shaderColors[0] = litColor;
             shaderColors[1] = litColor;
             shaderColors[2] = unlitColor;
@@ -596,6 +627,20 @@ public final class WordAnimationUtils {
                 || ((int) c >= 0xAC00 && (int) c <= 0xD7AF);
     }
 
+    /**
+     * {@return true when {@code offset} is a legal wrap point inside a Thai run: both sides are
+     * Thai and the offset is a Thai character cluster boundary, so a vowel/tone sign never gets
+     * separated from its base consonant. Non-Thai offsets return false without allocating.
+     */
+    private static boolean isThaiClusterBoundary(String text, int offset) {
+        if (offset <= 0 || offset >= text.length()) return false;
+        if (!ScriptDetector.isThai(text.charAt(offset - 1))
+                || !ScriptDetector.isThai(text.charAt(offset))) {
+            return false;
+        }
+        return ThaiCharacterCluster.endPositions(text).contains(offset);
+    }
+
     public static boolean isProhibitedLineStart(char c) {
         return switch (c) {
             case '、', '。', '！', '？', ')', ']', '}', '”', '’', '…', '—', '）', '】', '』', '」', '≫',
@@ -612,17 +657,19 @@ public final class WordAnimationUtils {
         Character at = (rawBreakAt >= 0 && rawBreakAt < mainText.length())
                 ? mainText.charAt(rawBreakAt) : null;
 
+        boolean atThaiBoundary = at != null && isThaiClusterBoundary(mainText, rawBreakAt);
         boolean atCjkBoundary =
                 (before == null || before == ' ' || isCJKChar(before))
                         && (at == null || at == ' ' || isCJKChar(at) || (before != null && isCJKChar(before)));
 
         int candidate = rawBreakAt;
-        if (!atCjkBoundary) {
+        if (!atCjkBoundary && !atThaiBoundary) {
             int i = rawBreakAt;
             do {
                 char c = mainText.charAt(i - 1);
                 Character next = (i < mainText.length()) ? mainText.charAt(i) : null;
-                if (c == ' ' || isCJKChar(c) || (next != null && isCJKChar(next))) {
+                if (c == ' ' || isCJKChar(c) || (next != null && isCJKChar(next))
+                        || isThaiClusterBoundary(mainText, i)) {
                     candidate = i;
                     break;
                 }
@@ -637,7 +684,8 @@ public final class WordAnimationUtils {
             do {
                 candidate--;
             } while (candidate > lineStartOffset
-                    && !(mainText.charAt(candidate - 1) == ' ' || isCJKChar(mainText.charAt(candidate - 1))));
+                    && !(mainText.charAt(candidate - 1) == ' ' || isCJKChar(mainText.charAt(candidate - 1))
+                    || isThaiClusterBoundary(mainText, candidate)));
         }
 
         return (candidate > lineStartOffset) ? candidate : null;
@@ -666,7 +714,9 @@ public final class WordAnimationUtils {
                     && !words.get(end).hasTrailingSpace
                     && !endsWithWhitespace(words.get(end).text)
                     && !startsWithWhitespace(words.get(end + 1).text)
-                    && words.get(end).isBackground == words.get(end + 1).isBackground) {
+                    && words.get(end).isBackground == words.get(end + 1).isBackground
+                    // Never merge across word ids: -1 would collapse unspaced scripts like Thai into one word.
+                    && words.get(end).wordGroup() == words.get(end + 1).wordGroup()) {
                 end++;
             }
             if (end > start) {
@@ -1004,6 +1054,7 @@ public final class WordAnimationUtils {
         }
         TextPaint rubyPaint = createConfiguredRunPaint(createRubyPaint(lyricPaint, expressiveAccent), expressiveAccent, false);
         List<RomanizedWordCluster> result = new ArrayList<>(alignedSyllables.size());
+        long[][] wordWindows = wordWindowsForSyllables(alignedSyllables);
         int maxCharIdx = mainText.length() - 1;
         for (int idx = 0; idx < alignedSyllables.size(); ) {
             AlignedSyllable syl = alignedSyllables.get(idx);
@@ -1024,8 +1075,8 @@ public final class WordAnimationUtils {
                     last.endOffset(),
                     run.text(),
                     li,
-                    syl.syllable.startTimeMs(),
-                    last.syllable.endTimeMs(),
+                    wordWindows[0][idx],
+                    wordWindows[1][run.endIndex()],
                     hPos,
                     subLayout
             ));
@@ -1088,6 +1139,26 @@ public final class WordAnimationUtils {
         }
         return Math.max(0f, unconstrainedResult.getPrimaryHorizontal(safeEnd)
                 - unconstrainedResult.getPrimaryHorizontal(safeStart));
+    }
+
+    private static int forcedBreakOffset(String text, int lineStart, int sylStart, int sylEnd,
+                                         TextPaint paint, @Nullable Layout unconstrained,
+                                         float budget) {
+        if (sylStart > lineStart) {
+            return sylStart;
+        }
+        int best = -1;
+        for (int[] range : graphemeRanges(text)) {
+            final int boundary = range[0];
+            if (boundary <= lineStart || boundary > sylEnd) {
+                continue;
+            }
+            if (measureMainSpanWidth(text, lineStart, boundary, paint, unconstrained) > budget) {
+                break;
+            }
+            best = boundary;
+        }
+        return best;
     }
 
     private static FormattedMainText buildFormattedMainText(
@@ -1173,8 +1244,11 @@ public final class WordAnimationUtils {
         Set<Integer> spaceReplaced = new HashSet<>();
 
         float currentLineSlotSum = 0f;
-        int syllablesOnCurrentLine = 0;
         int currentLineStartOffset = 0;
+        // End offset of the last syllable whose slot width was added to the running sum, so a safe
+        // break landing in uncounted gap/punctuation is counted and one landing inside a syllable is
+        // not double-counted.
+        int countedEndOffset = 0;
         float breakThreshold = widthPx - fontSizePx * 0.1f;
 
         for (int sylIdx = 0; sylIdx < alignedSyllables.size(); sylIdx++) {
@@ -1189,32 +1263,44 @@ public final class WordAnimationUtils {
                 String gapText = mainText.substring(gs, ge);
                 if (gapText.indexOf('\n') >= 0) {
                     currentLineSlotSum = 0f;
-                    syllablesOnCurrentLine = 0;
                     currentLineStartOffset = sylStart;
+                    countedEndOffset = sylStart;
                 } else {
                     float gapW = measureMainSpanWidth(mainText, gs, ge, lyricPaint, unconstrainedResult);
                     currentLineSlotSum += gapW;
                 }
             }
 
-            if (syllablesOnCurrentLine > 0 && currentLineSlotSum + slotW > breakThreshold) {
+            if (currentLineSlotSum + slotW > breakThreshold && sylIdx > 0) {
                 Integer breakAt = findSafeBreakOffsetOrNull(mainText, sylStart, currentLineStartOffset);
-                if (breakAt != null && breakAt > 0) {
+                if (breakAt == null || breakAt <= currentLineStartOffset) {
+                    breakAt = forcedBreakOffset(mainText, currentLineStartOffset, sylStart,
+                            Math.min(mainText.length(), syl.endOffset), lyricPaint,
+                            unconstrainedResult, breakThreshold - currentLineSlotSum);
+                }
+                if (breakAt != null && breakAt > currentLineStartOffset
+                        && breakAt < mainText.length()) {
                     breakIndices.add(breakAt);
                     if (breakAt - 1 < mainText.length() && mainText.charAt(breakAt - 1) == ' ') {
                         spaceReplaced.add(breakAt - 1);
                     }
                     currentLineStartOffset = breakAt;
-                    currentLineSlotSum = slotW;
-                    syllablesOnCurrentLine = 1;
-                } else {
-                    currentLineSlotSum += slotW;
-                    syllablesOnCurrentLine++;
+                    // A safe break can land before this syllable (at a prior space/punctuation
+                    // boundary). That trailing gap sits on the new line and must be counted, or the
+                    // running width is under-reported and later syllables run past the right edge.
+                    // A break inside an already-counted syllable is not double-counted.
+                    float leadingW = breakAt >= countedEndOffset && breakAt < sylStart
+                            ? measureMainSpanWidth(mainText, breakAt, sylStart, lyricPaint, unconstrainedResult)
+                            : 0f;
+                    currentLineSlotSum = leadingW + slotW;
+                    countedEndOffset = Math.max(countedEndOffset,
+                            Math.min(mainText.length(), syl.endOffset));
+                    continue;
                 }
-            } else {
-                currentLineSlotSum += slotW;
-                syllablesOnCurrentLine++;
             }
+            currentLineSlotSum += slotW;
+            countedEndOffset = Math.max(countedEndOffset,
+                    Math.min(mainText.length(), syl.endOffset));
         }
 
         if (breakIndices.isEmpty()) return new FormattedMainText(mainText, alignedSyllables);
@@ -1538,6 +1624,7 @@ public final class WordAnimationUtils {
         }
         TextPaint configuredRomPaint = createConfiguredRunPaint(romPaint, expressiveAccent, false);
         List<RomanizedWordCluster> result = new ArrayList<>(n);
+        long[][] wordWindows = wordWindowsForSyllables(alignedSyllables);
         int maxCharIdx = Math.max(0, mainText.length() - 1);
         int[] lineOf = new int[n];
         for (int i = 0; i < n; i++) {
@@ -1552,7 +1639,6 @@ public final class WordAnimationUtils {
                         alignedSyllables, resolved.texts, resolved.startMs, resolved.endMs,
                         mainText, lineOf, idx, wordBoundaryRequired);
                 int spanEndOffset = merged.endOffset();
-                long spanEndMs = merged.endMs();
                 String clusterText = merged.text();
                 List<RomanTimingSegment> segments = merged.segments();
                 int nextIdx = merged.lastIndex() + 1;
@@ -1569,8 +1655,8 @@ public final class WordAnimationUtils {
                         spanEndOffset,
                         clusterText,
                         lineOf[idx],
-                        resolved.startMs[idx],
-                        spanEndMs,
+                        wordWindows[0][idx],
+                        wordWindows[1][merged.lastIndex()],
                         hPos,
                         subLayout,
                         romanWidth,
@@ -1909,6 +1995,41 @@ public final class WordAnimationUtils {
         return new SyllableBounds(startX, endX);
     }
 
+    /**
+     /** Word windows keyed by syllable; ruby/roman clusters share them to agree on the singing word. */
+    static long[][] wordWindowsForSyllables(List<AlignedSyllable> alignedSyllables) {
+        int n = alignedSyllables.size();
+        long[] starts = new long[n];
+        long[] ends = new long[n];
+        for (int i = 0; i < n; i++) {
+            starts[i] = alignedSyllables.get(i).syllable().startTimeMs();
+            ends[i] = alignedSyllables.get(i).syllable().endTimeMs();
+        }
+        int i = 0;
+        while (i < n) {
+            int group = alignedSyllables.get(i).syllable().wordGroup();
+            int j = i + 1;
+            if (group >= 0) {
+                while (j < n && alignedSyllables.get(j).syllable().wordGroup() == group) {
+                    j++;
+                }
+            }
+            long wordStart = starts[i];
+            long wordEnd = ends[j - 1];
+            for (int k = i; k < j; k++) {
+                starts[k] = wordStart;
+                if (ends[k] > wordEnd) {
+                    wordEnd = ends[k];
+                }
+            }
+            for (int k = i; k < j; k++) {
+                ends[k] = wordEnd;
+            }
+            i = j;
+        }
+        return new long[][]{starts, ends};
+    }
+
     public static List<ReconstructedWord> buildReconstructedWords(
             List<AlignedSyllable> alignedSyllables,
             String formattedMainText) {
@@ -1921,18 +2042,31 @@ public final class WordAnimationUtils {
             while (idx < alignedSyllables.size()) {
                 AlignedSyllable prev = group.get(group.size() - 1);
                 AlignedSyllable next = alignedSyllables.get(idx);
-                int gapStart = prev.endOffset;
-                int gapEnd = next.startOffset;
-                String gapStr = gapEnd > gapStart
-                        ? formattedMainText.substring(
-                        Math.max(0, Math.min(formattedMainText.length(), gapStart)),
-                        Math.max(0, Math.min(formattedMainText.length(), gapEnd)))
-                        : "";
-                boolean hasSpaceBetween = prev.syllable.hasTrailingSpace
-                        || gapStr.indexOf(' ') >= 0
-                        || gapStr.indexOf('\n') >= 0
-                        || isNeedSplitOnly(prev.syllable.text) != isNeedSplitOnly(next.syllable.text);
-                if (hasSpaceBetween) break;
+                int prevGroup = prev.syllable.wordGroup();
+                int nextGroup = next.syllable.wordGroup();
+                boolean sameWord;
+                if (prevGroup >= 0 && nextGroup >= 0) {
+                    // Dictionary / ICU word ids are the single source of truth for word edges.
+                    sameWord = prevGroup == nextGroup;
+                } else if (prevGroup >= 0 || nextGroup >= 0) {
+                    // A word with an id never joins an ungrouped neighbour.
+                    sameWord = false;
+                } else {
+                    // No word ids at all: fall back to the written spaces and script changes.
+                    int gapStart = prev.endOffset;
+                    int gapEnd = next.startOffset;
+                    String gapStr = gapEnd > gapStart
+                            ? formattedMainText.substring(
+                            Math.max(0, Math.min(formattedMainText.length(), gapStart)),
+                            Math.max(0, Math.min(formattedMainText.length(), gapEnd)))
+                            : "";
+                    boolean hasSpaceBetween = prev.syllable.hasTrailingSpace
+                            || gapStr.indexOf(' ') >= 0
+                            || gapStr.indexOf('\n') >= 0
+                            || isNeedSplitOnly(prev.syllable.text) != isNeedSplitOnly(next.syllable.text);
+                    sameWord = !hasSpaceBetween;
+                }
+                if (!sameWord) break;
                 group.add(next);
                 idx++;
             }
@@ -2024,7 +2158,19 @@ public final class WordAnimationUtils {
             boolean isActiveSylLastOfLine,
             float activeSylProgress,
             float gradientWidth,
+            long wordStartMs,
+            long wordEndMs,
+            long nowMs,
+            boolean karaokeEnabled,
             WipeResult out) {
+        // Karaoke dims every word but the one being sung.
+        if (!karaokeWordActive(wordStartMs, wordEndMs, nowMs, karaokeEnabled)) {
+            // Karaoke does not keep sung words lit: only the word being sung stays bright,
+            // every other word returns to the unsung colour.
+            out.mode = WIPE_UNLIT;
+            out.clipEdge = 0f;
+            return;
+        }
         float halfGradientWidth = gradientWidth * 0.5f;
 
         boolean isPartOfActiveSyl = vc.syllableIndex != -1 && vc.syllableIndex == activeSylIdx;
@@ -2130,12 +2276,18 @@ public final class WordAnimationUtils {
             int pastColor,
             int unlitColor,
             int litColor,
+            long wordStartMs,
+            long wordEndMs,
+            long nowMs,
+            boolean smoothSweep,
+            boolean karaokeEnabled,
             WipeResult wipe) {
         computeWipe(
                 vc, isRtlLine, lineStart, lineWidth, localStart, localEnd,
                 activeSylIdx, activeLineIdx, curGX, isActiveSylLastOfLine,
-                activeSylProgress, gradientWidth, wipe);
-        if (!Settings.LYRICS_WORD_SMOOTH_SWEEP.get()) {
+                activeSylProgress, gradientWidth, wordStartMs, wordEndMs, nowMs,
+                karaokeEnabled, wipe);
+        if (!smoothSweep) {
             if (wipe.mode == WIPE_PAST || (!isRtlLine && wipe.clipEdge >= vc.width) || (isRtlLine && wipe.clipEdge <= 0f)) {
                 drawLayoutWithPaint(canvas, vc.subLayout, topLeftX, topLeftY, pastColor, null);
             } else if (wipe.mode == WIPE_UNLIT || (!isRtlLine && wipe.clipEdge <= 0f) || (isRtlLine && wipe.clipEdge >= vc.width)) {
@@ -2565,8 +2717,7 @@ public final class WordAnimationUtils {
                 if (endX > gx) gx = endX;
                 if (i == m - 1) brushProgress = 1f;
             } else if (currentPosMs >= ss) {
-                long dur = Math.max(1L, se - ss);
-                float prog = Math.max(0f, Math.min(1f, (float) (currentPosMs - ss) / (float) dur));
+                float prog = highlightFraction(ss, se, currentPosMs, Settings.wordHighlightMode());
                 float pos = segStartX[i] + (segEndX[i] - segStartX[i]) * prog;
                 if (pos > gx) gx = pos;
                 if (i == m - 1) brushProgress = Math.max(brushProgress, prog);
@@ -2605,8 +2756,12 @@ public final class WordAnimationUtils {
             float viewWidth,
             boolean allowRasterizeMask,
             boolean independentTimeSweep,
+            boolean smoothSweep,
+            boolean karaokeFilter,
             long currentPosMs,
+            int activeWordStartSylIdx,
             boolean forcePast,
+            boolean completionFlash,
             @Nullable float[][] lineClusterElevY) {
         RomanLineStatics[] lines = romanStatics.lines();
         if (lines.length == 0) return;
@@ -2688,7 +2843,7 @@ public final class WordAnimationUtils {
                 } else if (line.isRtl) {
                     int activeClusterIdx = -1;
                     for (int i = 0; i < n; i++) {
-                        if (cs.get(i).wordIndex == activeSylIdx) {
+                        if (cs.get(i).wordIndex == activeWordStartSylIdx) {
                             activeClusterIdx = i;
                             break;
                         }
@@ -2699,14 +2854,14 @@ public final class WordAnimationUtils {
                     } else {
                         int lastWordIdx = cs.get(n - 1).wordIndex;
                         int firstWordIdx = cs.get(0).wordIndex;
-                        if (activeSylIdx > lastWordIdx) {
+                        if (activeWordStartSylIdx > lastWordIdx) {
                             curRomGX = line.lastRomEnd + subGradientWidth * 2f;
-                        } else if (activeSylIdx < firstWordIdx) {
+                        } else if (activeWordStartSylIdx < firstWordIdx) {
                             curRomGX = -subGradientWidth * 2f;
                         } else {
                             float foundEnd = 0f;
                             for (int i = 0; i < n; i++) {
-                                if (cs.get(i).wordIndex < activeSylIdx) {
+                                if (cs.get(i).wordIndex < activeWordStartSylIdx) {
                                     foundEnd = line.localEnd[i];
                                 }
                             }
@@ -2743,15 +2898,14 @@ public final class WordAnimationUtils {
                     curRomGX = found ? computedX : (curGX - line.firstMainStart);
                 }
 
-                boolean activeWordInLine = activeSylIdx >= 0
-                        && activeSylIdx < line.hasWordIndex.length
-                        && line.hasWordIndex[activeSylIdx];
+                boolean activeWordInLine = activeWordStartSylIdx >= 0
+                        && activeWordStartSylIdx < line.hasWordIndex.length
+                        && line.hasWordIndex[activeWordStartSylIdx];
                 brushShift = ((li == activeLineIdx || activeWordInLine) && isActiveSylLastOfLine)
                         ? (activeSylProgress * halfGradientWidth)
                         : 0f;
             }
             float localX = curRomGX + brushShift;
-            final boolean smoothSweep = Settings.LYRICS_WORD_SMOOTH_SWEEP.get();
 
             for (int i = 0; i < n; i++) {
                 RomanizedWordCluster rwc = cs.get(i);
@@ -2759,6 +2913,16 @@ public final class WordAnimationUtils {
                 float drawTopY = topY + ((lineElevY != null && i < lineElevY.length) ? lineElevY[i] : 0f);
                 float localStart = line.localStart[i];
                 float localEnd = line.localEnd[i];
+
+                // Use the cluster's own wordGroup timing; syllable arrays split differently.
+                // Wrapped lines above the singer must stay dark unless the line is completing.
+                boolean linePastKeepsLit = isLineInPast && completionFlash;
+                if (karaokeFilter && isActiveLine && !forcePast && !linePastKeepsLit
+                        && !karaokeWordActive(rwc.wordStartMs, rwc.wordEndMs, currentPosMs, true)) {
+                    drawLayoutWithPaint(canvas, rwc.subLayout, topLeftX, drawTopY,
+                            unlitColor, null);
+                    continue;
+                }
 
                 if (!smoothSweep) {
                     if (curRomGX >= localEnd) {

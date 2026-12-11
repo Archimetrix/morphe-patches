@@ -11,6 +11,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.text.SpannableString;
+
 import org.junit.Before;
 import org.junit.Test;
 
@@ -27,6 +29,71 @@ public class LyricsViewSupportTest {
     @Before
     public void setUp() {
         LyricsTestEnv.bootstrap();
+    }
+
+    @Test
+    public void currentTextSizeUsesFullscreenOnlyWhenSeparate() {
+        Settings.LYRICS_TEXT_SIZE.save(24);
+        Settings.LYRICS_FULLSCREEN_TEXT_SIZE.save(32);
+        Settings.LYRICS_TEXT_COLOR_SEPARATE.save(false);
+        assertEquals(24, LyricsViewSupport.currentTextSizeSp(true));
+        Settings.LYRICS_TEXT_COLOR_SEPARATE.save(true);
+        assertEquals(24, LyricsViewSupport.currentTextSizeSp(false));
+        assertEquals(32, LyricsViewSupport.currentTextSizeSp(true));
+    }
+
+    @Test
+    public void readingSpansInheritMainWordGroups() {
+        List<WordTiming> main = List.of(
+                new WordTiming(0, 3, 0L, 300L, "a", false, null, false, 0),
+                new WordTiming(3, 6, 300L, 600L, "b", true, null, false, 1));
+        List<WordTiming> reading = List.of(
+                new WordTiming(0, 3, 0L, 300L, null, false, null),
+                new WordTiming(3, 6, 300L, 600L, null, true, null));
+        LyricsSpanBuilder.BuildResult result = new LyricsSpanBuilder.BuildResult(
+                new SpannableString("abc\ndef"), null, -1, -1, 4, 7, reading);
+
+        List<WordTiming> only = LyricsViewSupport.wordSpansFor(result, true, main);
+        assertEquals(0, only.get(0).wordGroup());
+        assertEquals(1, only.get(1).wordGroup());
+
+        // Plain mode keeps the lyric's timings untouched so its highlighting matches normal mode.
+        assertEquals(main, LyricsViewSupport.wordSpansFor(result, false, main));
+        List<WordTiming> separate = LyricsViewSupport.readingSpansFor(result, false, main);
+        assertEquals(2, separate.size());
+        assertEquals(4, separate.get(0).start());
+        assertEquals(7, separate.get(1).start());
+        assertEquals(0, separate.get(0).wordGroup());
+        assertEquals(1, separate.get(1).wordGroup());
+    }
+
+    @Test
+    public void karaokeReadingSpansKeepThaiMainWordGroups() {
+        // Thai reading lacks group ids; stepped karaoke inherits them from the lyric.
+        List<WordTiming> main = List.of(
+                new WordTiming(0, 2, 0L, 100L, null, false, null, false, 0),
+                new WordTiming(2, 4, 100L, 200L, null, false, null, false, 1),
+                new WordTiming(4, 6, 200L, 300L, null, false, null, false, 2));
+        List<WordTiming> reading = List.of(
+                new WordTiming(0, 3, 0L, 100L, null, false, null),
+                new WordTiming(3, 6, 100L, 200L, null, false, null),
+                new WordTiming(6, 9, 200L, 300L, null, true, null));
+        LyricsSpanBuilder.BuildResult result = new LyricsSpanBuilder.BuildResult(
+                new SpannableString("abc\ndef"), null, -1, -1, 4, 13, reading);
+
+        List<WordTiming> only = LyricsViewSupport.wordSpansFor(result, true, main);
+        assertEquals(3, only.size());
+        assertEquals(0, only.get(0).wordGroup());
+        assertEquals(1, only.get(1).wordGroup());
+        assertEquals(2, only.get(2).wordGroup());
+
+        List<WordTiming> separate = LyricsViewSupport.readingSpansFor(result, false, main);
+        assertEquals(3, separate.size());
+        assertEquals(4, separate.get(0).start());
+        assertEquals(13, separate.get(2).end());
+        assertEquals(0, separate.get(0).wordGroup());
+        assertEquals(1, separate.get(1).wordGroup());
+        assertEquals(2, separate.get(2).wordGroup());
     }
 
     @Test
@@ -206,5 +273,55 @@ public class LyricsViewSupportTest {
 
         assertTrue(LyricsPanelView.hasMatchingSongParts(base, samePart));
         assertFalse(LyricsPanelView.hasMatchingSongParts(base, changedPart));
+    }
+
+    @Test
+    public void footerBottomPaddingDoesNotExceedViewportClearance() {
+        int portrait = LyricsViewSupport.computeFooterBottomPaddingPx(
+                1800, 72, 220, 96, 288, 288, 384);
+        assertEquals(384, portrait);
+
+        int compact = LyricsViewSupport.computeFooterBottomPaddingPx(
+                720, 72, 220, 96, 115, 288, 384);
+        assertEquals(288, compact);
+
+        int unmeasured = LyricsViewSupport.computeFooterBottomPaddingPx(
+                0, 72, 0, 96, 0, 288, 384);
+        assertEquals(384, unmeasured);
+    }
+
+    @Test
+    public void clampScrollTargetYAccountsForPendingLayoutDeltas() {
+        assertEquals(1200, LyricsViewSupport.clampScrollTargetY(1500, 1800, 3000, 0));
+        assertEquals(1350, LyricsViewSupport.clampScrollTargetY(1350, 1800, 3000, 200));
+        assertEquals(1100, LyricsViewSupport.clampScrollTargetY(1350, 1800, 3000, -100));
+        assertEquals(420, LyricsViewSupport.clampScrollTargetY(420, 0, 3000, 0));
+    }
+
+    @Test
+    public void karaokeCompletedAndDeactivatingLineStaysDimmedInsteadOfFlashingFullAlpha() {
+        // Deactivating after last word: lookCurAlpha starts at 1.0f, while lookCurUnsungAlpha
+        // stays dimmed at ~0.36f. Karaoke must keep using lookCurUnsungAlpha so the previous
+        // line does not flash bright white on line change.
+        boolean karaokeDeactivatingDim = LyricsViewSupport.shouldDimBaseForWordSweep(
+                0x5CFFFFFF, true, true, true, false, true, true);
+        assertTrue(karaokeDeactivatingDim);
+        assertEquals(0.36f, LyricsViewSupport.resolveUnsungMainAlpha(
+                true, karaokeDeactivatingDim, 0.36f, 1.0f, true, 1.0f, 1.0f), 0.001f);
+
+        // Active line waiting after final word also stays dimmed in Karaoke.
+        assertTrue(LyricsViewSupport.shouldDimBaseForWordSweep(
+                0x5CFFFFFF, true, true, true, true, false, true));
+
+        // Uninitialized fallback stays at UNSUNG_ALPHA in Karaoke even when allSung is set.
+        assertEquals(LyricsColors.UNSUNG_ALPHA, LyricsViewSupport.resolveUnsungMainAlpha(
+                false, true, 0.36f, 1.0f, true, 1.0f, 1.0f), 0.001f);
+
+        // Smooth/Sharp/Character completed lines already ended lit, so they fade from lookCurAlpha.
+        boolean smoothDeactivatingDim = LyricsViewSupport.shouldDimBaseForWordSweep(
+                0x5CFFFFFF, true, true, true, false, true, false);
+        assertFalse(smoothDeactivatingDim);
+        assertEquals(1.0f, LyricsViewSupport.resolveUnsungMainAlpha(
+                true, smoothDeactivatingDim, 0.36f, 1.0f, false, 1.0f, 1.0f), 0.001f);
     }
 }

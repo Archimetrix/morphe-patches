@@ -10,6 +10,7 @@ package app.morphe.patches.reddit.layout.mediaviewer
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
 import app.morphe.patcher.InstructionLocation.MatchAfterWithin
+import app.morphe.patcher.anyInstruction
 import app.morphe.patcher.fieldAccess
 import app.morphe.patcher.literal
 import app.morphe.patcher.methodCall
@@ -18,6 +19,16 @@ import app.morphe.patcher.opcode
 import app.morphe.patcher.string
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+
+/**
+ * Media viewer (full bleed player) activity.
+ */
+internal object MediaViewerOnResumeFingerprint : Fingerprint(
+    definingClass = "Lcom/reddit/fullbleedplayer/common/FbpActivity;",
+    name = "onResume",
+    returnType = "V",
+    parameters = emptyList()
+)
 
 /**
  * Composable of the media viewer (full bleed player) caption, user info and action bar.
@@ -44,6 +55,31 @@ internal object FullBleedChromeStateToStringFingerprint : Fingerprint(
             definingClass = "this",
             type = "Z",
             location = MatchAfterWithin(3)
+        )
+    )
+)
+
+/**
+ * Screen level composable of the media viewer, which reads the chrome state of the current post.
+ */
+internal object ActiveMediaViewerChromeFingerprint : Fingerprint(
+    name = "invoke",
+    returnType = "Ljava/lang/Object;",
+    filters = listOf(
+        methodCall(
+            returnType = { FullBleedChromeStateToStringFingerprint.originalClassDef.type },
+            opcodes = listOf(Opcode.INVOKE_STATIC, Opcode.INVOKE_STATIC_RANGE)
+        ),
+        opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
+        fieldAccess(
+            { FullBleedChromeStateToStringFingerprint.instructionMatches.last().fieldReference },
+            opcode = Opcode.IGET_BOOLEAN,
+            location = MatchAfterWithin(42)
+        ),
+        methodCall(
+            definingClass = "Lcom/reddit/fullbleedplayer/FbpVideoControls;",
+            name = "isSeekbarDocked",
+            location = MatchAfterWithin(49)
         )
     )
 )
@@ -286,7 +322,15 @@ private const val MEDIA_CONTEXT_CLASS = "Lcom/reddit/domain/model/media/MediaCon
 
 private fun recommendedPostsRequestFilters(endpointClass: String) = listOf(
     methodCall(definingClass = MEDIA_CONTEXT_CLASS, name = "getSeedSubredditIds"),
-    methodCall(definingClass = MEDIA_CONTEXT_CLASS, name = "getListingType"),
+    anyInstruction(
+        methodCall(definingClass = MEDIA_CONTEXT_CLASS, name = "getListingType"),
+        // 2026.50.0+ gets the listing type with a method of the data source.
+        methodCall(
+            definingClass = "this",
+            parameters = listOf(MEDIA_CONTEXT_CLASS),
+            returnType = "Lcom/reddit/listing/common/ListingType;"
+        )
+    ),
     fieldAccess(definingClass = endpointClass, name = "COMMUNITY"),
     methodCall(definingClass = "Lcom/reddit/domain/model/listing/Listing;", name = "<init>")
 )
@@ -305,4 +349,14 @@ internal object RecommendedMediaRequestFingerprint : Fingerprint(
 internal object RecommendedVideosRequestFingerprint : Fingerprint(
     returnType = "Ljava/lang/Object;",
     filters = recommendedPostsRequestFilters("Lcom/reddit/type/VideoFeedEndpoint;")
+)
+
+internal object IsHideOverlayIncludedFingerprint : Fingerprint(
+    definingClass = "Lapp/morphe/extension/reddit/patches/HideMediaViewerComponentsPatch;",
+    name = "isHideOverlayIncluded"
+)
+
+internal object IsHideStatusBarIncludedFingerprint : Fingerprint(
+    definingClass = "Lapp/morphe/extension/reddit/patches/HideMediaViewerComponentsPatch;",
+    name = "isHideStatusBarIncluded"
 )

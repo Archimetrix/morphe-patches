@@ -12,7 +12,6 @@
 package app.morphe.patches.youtube.layout.dearrow
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.addPatchInterface
@@ -123,16 +122,17 @@ val deArrowPatch = patch(
                     thumbnailPreference("morphe_dearrow_thumbnail_player", "morphe_dearrow_titles_player_title"),
                     thumbnailPreference("morphe_dearrow_thumbnail_search", "morphe_dearrow_titles_search_title"),
                     NonInteractivePreference("morphe_dearrow_thumbnail_stills_about"),
-                    ListPreference("morphe_dearrow_thumbnail_stills_time")
+                    ListPreference("morphe_dearrow_thumbnail_stills_time"),
+                    SwitchPreference("morphe_dearrow_unblur_thumbnails", summary = true)
                 )
             ),
             PreferenceCategory(
                 key = "morphe_dearrow_general_category",
-                titleKey = "morphe_settings_screen_04_general_title",
+                titleKey = "morphe_general_title",
                 sorting = Sorting.UNSORTED,
                 preferences = setOf(
                     TextPreference("morphe_dearrow_api_url"),
-                    SwitchPreference("morphe_dearrow_connection_toast", summary = true)
+                    SwitchPreference("morphe_dearrow_connection_toast", titleKey = "morphe_toast_on_connection_error_title", summary = true)
                 )
             ),
             PreferenceCategory(
@@ -147,13 +147,14 @@ val deArrowPatch = patch(
                     ),
                     TextPreference(
                         key = "morphe_dearrow_vote_time_step",
+                        titleKey = "morphe_time_adjustment_step_title",
                         tag = "app.morphe.extension.youtube.settings.preference.DeArrowTimeStepPreference",
                         inputType = InputType.NUMBER
                     ),
                     // Same setting as SponsorBlock, since DeArrow uses the same user id.
                     TextPreference(
                         key = "morphe_sb_private_user_id_Do_Not_Share",
-                        titleKey = "morphe_dearrow_private_user_id_title",
+                        titleKey = "morphe_private_user_id_title",
                         summaryKey = "morphe_dearrow_private_user_id_summary",
                         tag = "app.morphe.extension.youtube.settings.preference.DeArrowPrivateUserIdPreference"
                     )
@@ -195,13 +196,13 @@ val deArrowPatch = patch(
             """
         )
 
-        // The views that load the thumbnails are remembered, so a thumbnail that is loaded again
+        // The views that load the thumbnails are remembered, so a thumbnail that is loaded again,
         // mounts again only the Litho views that show the thumbnail, instead of all the shown Litho views.
         val imageModelField = GlideRequestBuilderLoadGenericFingerprint.instructionMatches.first().fieldReference
         val viewTargetType = GlideViewTargetGetRequestFingerprint.classDef.type
         val viewTargetViewField = GlideViewTargetGetRequestFingerprint.instructionMatches.first().fieldReference
 
-        GlideRequestBuilderIntoFingerprint.method.addInstructionsWithLabels(
+        GlideRequestBuilderIntoFingerprint.method.addInstructions(
             0,
             """
                 const/4 v0, 0x0

@@ -2,7 +2,7 @@
  * Copyright 2026 Morphe.
  * https://github.com/MorpheApp/morphe-patches
  *
- * See the included NOTICE file for GPLv3 §7(b) and §7(c) terms that apply to this code.
+ * See the included NOTICE file for GPLv3 Section 7(b) and 7(c) terms that apply to this code.
  */
 
 package app.morphe.patches.youtube.layout.snackbar
@@ -150,6 +150,20 @@ internal object MealbarFingerprint : Fingerprint(
         methodCall(
             opcode = Opcode.INVOKE_DIRECT,
             name = "<init>"
+        )
+    )
+)
+
+/**
+ * Draws the text of a Litho text component.
+ */
+internal object LithoTextDrawableDrawFingerprint : Fingerprint(
+    name = "draw",
+    returnType = "V",
+    parameters = listOf("Landroid/graphics/Canvas;"),
+    filters = listOf(
+        methodCall(
+            smali = "Landroid/text/Layout;->draw(Landroid/graphics/Canvas;Landroid/graphics/Path;Landroid/graphics/Paint;I)V"
         )
     )
 )

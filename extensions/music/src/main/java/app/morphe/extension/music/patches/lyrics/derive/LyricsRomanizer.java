@@ -25,6 +25,7 @@ import app.morphe.extension.music.patches.lyrics.model.Word;
 import app.morphe.extension.music.patches.lyrics.requests.LyricsRequests;
 import app.morphe.extension.music.patches.lyrics.romanizers.HangulRomanizer;
 import app.morphe.extension.music.patches.lyrics.romanizers.IcuRomanizer;
+import app.morphe.extension.music.patches.lyrics.romanizers.JapaneseMoraSplitter;
 import app.morphe.extension.music.patches.lyrics.romanizers.KanaRomanizer;
 import app.morphe.extension.music.patches.lyrics.romanizers.LocalRomanizer;
 import app.morphe.extension.music.patches.lyrics.romanizers.RimeDictionaryStore;
@@ -66,6 +67,7 @@ public final class LyricsRomanizer {
         // Kana and hangul are phonetic scripts, so a reading written in them is still a
         // romanization. Other non-Latin readings are transliterations and wait for the gate.
         embedded = normalizeReadingScripts(embedded);
+        embedded = JapaneseMoraSplitter.normalizeMoraSplitLines(lyrics.lines(), embedded);
         if (LyricsMerge.hasText(embedded)) {
             return embedded;
         }
@@ -386,7 +388,8 @@ public final class LyricsRomanizer {
                                                        boolean perWord, boolean allowTransliteration) {
         List<LyricsLine> embedded = getEmbeddedRomanization(lyrics);
         if (!LyricsMerge.hasText(embedded)
-                || isProviderRomajiDegraded(embedded, lyrics.lines(), perWord,
+                || isProviderRomajiDegraded(embedded, lyrics.lines(),
+                perWord || LyricsMerge.anyWordHasRomaji(embedded),
                 allowTransliteration)) {
             return null;
         }
@@ -407,7 +410,7 @@ public final class LyricsRomanizer {
         if (ProcessingProviders.ICU.equals(provider)) {
             return romanizeIcu(lyrics, lines, isWordSynced);
         }
-        if (ProcessingProviders.isAi(provider)) {
+        if (ProcessingProviders.isAi(provider) || ProcessingProviders.isOnDevice(provider)) {
             return romanizeAi(provider, track, lyrics, source, lines, isWordSynced,
                     allowTransliteration);
         }
@@ -502,7 +505,14 @@ public final class LyricsRomanizer {
         // Reading is rule-based until the dictionaries the user asked for are on disk; fetching
         // happens only when the row is turned on or a choice is saved, never from playback. A
         // store that is running keeps feeding readings in as it goes.
-        LocalRomanizer.Result local = LocalRomanizer.romanize(lines);
+        List<LyricsLine> originalLines = lyrics.lines();
+        boolean[] background = new boolean[lines.size()];
+        if (originalLines != null) {
+            for (int i = 0; i < background.length; i++) {
+                background[i] = i < originalLines.size() && originalLines.get(i).isBG();
+            }
+        }
+        LocalRomanizer.Result local = LocalRomanizer.romanize(lines, background);
         List<LyricsLine> result = local != null ? toLines(local.lines) : null;
         String dictionary = local != null ? local.dictionary : null;
         if (!LyricsMerge.hasText(result)) {
@@ -526,19 +536,24 @@ public final class LyricsRomanizer {
     private static ProviderResult romanizeAi(String provider, TrackInfo track, Lyrics lyrics,
                                              String source, List<String> lines,
                                              boolean isWordSynced, boolean allowTransliteration) {
+        final LyricsAiEndpointConfig.Endpoint endpoint = LyricsAiEndpointConfig.effective(
+                LyricsAiEndpointConfig.Feature.ROMANIZATION);
+        final String aiModel = ProcessingProviders.isOnDevice(provider)
+                ? app.morphe.extension.assistant.LyricsGenerativeAiBridge.modelName()
+                : endpoint.model();
         List<LyricsLine> aiCached = LyricsCache.getRomanizationAI(
                 track, source, lines, provider);
         if (hasUsableRomanization(aiCached, lyrics, allowTransliteration)) {
             // The cache key includes the model that produced it.
             return new ProviderResult(
                     alignIfWordSynced(lyrics, aiCached, isWordSynced),
-                    false, true, Settings.LYRICS_AI_MODEL.get(), null);
+                    false, true, aiModel, null);
         }
 
         String prompt = OpenAIClient.renderPrompt(
                 Settings.LYRICS_AI_ROMANIZATION_PROMPT.get(), "romanization",
                 LyricsRequests.romanizationLanguage(), track.title(), track.artist(), lines);
-        ProcessingProviders.Result ai = ProcessingProviders.mapLines(provider, prompt, lines);
+        ProcessingProviders.Result ai = ProcessingProviders.mapLines(provider, endpoint, prompt, lines);
         if (ai == null || ai.lines() == null || ai.lines().isEmpty()) {
             return null;
         }
@@ -900,6 +915,12 @@ public final class LyricsRomanizer {
 
         List<LyricsLine> result = new ArrayList<>(lineCount);
         for (int i = 0; i < lineCount; i++) {
+            final boolean background = allLines != null && i < allLines.size() && allLines.get(i).isBG();
+            if (background) {
+                // Main-vocal readings are not readings of a different-language background vocal.
+                result.add(new LyricsLine(LyricsLine.NO_TIME, ""));
+                continue;
+            }
             StringBuilder merged = new StringBuilder();
             for (String key : matchedKeys) {
                 List<LyricsLine> langLines = romanizations.get(key);
@@ -917,17 +938,12 @@ public final class LyricsRomanizer {
 
         if (allLines != null) {
             for (int i = 0; i < result.size() && i < allLines.size(); i++) {
-                if (!allLines.get(i).isBG()) {
+                final LyricsLine backgroundLine = allLines.get(i);
+                if (!backgroundLine.isBG()) {
                     continue;
                 }
-                String own = "";
-                for (String key : matchedKeys) {
-                    own = LyricsMerge.textAt(
-                            LyricsMerge.backgroundTrack(romanizations, key), i);
-                    if (!own.isEmpty()) {
-                        break;
-                    }
-                }
+                final String own = backgroundReadingAt(romanizations, i, backgroundLine.text(),
+                        matchedKeys, langTag, langCode);
                 if (!own.isEmpty()) {
                     result.set(i, new LyricsLine(LyricsLine.NO_TIME, own));
                     continue;
@@ -940,7 +956,8 @@ public final class LyricsRomanizer {
                     for (int j = i - 1; j >= 0; j--) {
                         if (!allLines.get(j).isBG() && j < result.size()) {
                             String parentRoma = result.get(j).text();
-                            if (parentRoma != null && !parentRoma.isEmpty()) {
+                            if (parentRoma != null && !parentRoma.isEmpty()
+                                    && canFallBackToSungReading(backgroundLine, allLines.get(j))) {
                                 result.set(i, new LyricsLine(LyricsLine.NO_TIME, parentRoma));
                             }
                             break;
@@ -954,6 +971,68 @@ public final class LyricsRomanizer {
             return null;
         }
         return result;
+    }
+
+    /** The best background-language reading at {@code index}, independently of the main tracks. */
+    private static String backgroundReadingAt(Map<String, List<LyricsLine>> romanizations, int index,
+                                              @Nullable String backgroundText, List<String> preferredKeys,
+                                              String langTag, String langCode) {
+        String best = "";
+        int bestScore = Integer.MIN_VALUE;
+        for (Map.Entry<String, List<LyricsLine>> entry : romanizations.entrySet()) {
+            final String fullKey = entry.getKey();
+            if (fullKey == null || !fullKey.startsWith(LyricsMerge.BACKGROUND_TRACK_PREFIX)) continue;
+            final String key = fullKey.substring(LyricsMerge.BACKGROUND_TRACK_PREFIX.length());
+            if (key.isEmpty()) continue;
+            final String text = LyricsMerge.textAt(entry.getValue(), index);
+            if (text.isEmpty()) continue;
+            final int score = backgroundKeyScore(key, backgroundText, preferredKeys, langTag, langCode);
+            if (score > bestScore) {
+                best = text;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    private static int backgroundKeyScore(String key, @Nullable String backgroundText,
+                                          List<String> preferredKeys,
+                                          String langTag, String langCode) {
+        int score = 1;
+        if (preferredKeys.contains(key)) score += 10;
+        if (key.equals(langTag) || key.equals(langCode)) score += 20;
+        if (key.startsWith(langCode + "-") || key.startsWith(langCode + "_")) score += 15;
+
+        final String primary = LyricsRequests.primarySubtag(key).toLowerCase(Locale.ROOT);
+        final ScriptDetector.Script script = ScriptDetector.detect(backgroundText);
+        if (script == ScriptDetector.Script.JAPANESE) {
+            if ("ja".equals(primary)) score += 100;
+        } else if (script == ScriptDetector.Script.KOREAN) {
+            if ("ko".equals(primary)) score += 100;
+        } else if (script == ScriptDetector.Script.HAN) {
+            if ("zh".equals(primary) || "cmn".equals(primary) || "yue".equals(primary)) {
+                score += 100;
+            } else if ("ja".equals(primary)) {
+                score -= 20;
+            }
+        }
+        return score;
+    }
+
+    /** Fall back only when a background line has no reading of its own and cannot be cross-language. */
+    private static boolean canFallBackToSungReading(LyricsLine background, LyricsLine parent) {
+        final String bgText = background.text().trim();
+        final String parentText = parent.text().trim();
+        if (bgText.isEmpty() || parentText.isEmpty()) return false;
+        if (bgText.equals(parentText)) return true;
+        if (isPurelyLatinScript(bgText)) return false;
+
+        final ScriptDetector.Script bgScript = ScriptDetector.detect(bgText);
+        final ScriptDetector.Script parentScript = ScriptDetector.detect(parentText);
+        if (bgScript == ScriptDetector.Script.HAN && parentScript != ScriptDetector.Script.HAN) return false;
+        if (bgScript == ScriptDetector.Script.JAPANESE && parentScript != ScriptDetector.Script.JAPANESE) return false;
+        if (bgScript == ScriptDetector.Script.KOREAN && parentScript != ScriptDetector.Script.KOREAN) return false;
+        return true;
     }
 
     private static String stripParentheses(@Nullable String text) {
@@ -1075,9 +1154,12 @@ public final class LyricsRomanizer {
 
                 // A pure kana or hangul reading was romanized above. Either script left in
                 // the line means the provider sent mixed or unreadable text rather than a
-                // reading.
+                // reading, as does Han characters left alongside Latin romaji.
                 if (ScriptDetector.containsKana(text)
-                        || ScriptDetector.contains(text, Character.UnicodeScript.HANGUL)) {
+                        || ScriptDetector.contains(text, Character.UnicodeScript.HANGUL)
+                        || (ScriptDetector.contains(text, Character.UnicodeScript.HAN)
+                                && ScriptDetector.contains(text, Character.UnicodeScript.LATIN)
+                                && origText != null && !ScriptDetector.contains(origText, Character.UnicodeScript.LATIN))) {
                     return true;
                 }
 
@@ -1155,15 +1237,36 @@ public final class LyricsRomanizer {
             int allSingleWordTokens = 0;
             int japaneseWordLatinTokens = 0;
             int pinyinWordTokens = 0;
-            for (LyricsLine l : originalLines) {
-                if (!l.hasWords()) continue;
-                String origLineText = l.text();
-                final boolean japaneseSource = ScriptDetector.containsKana(origLineText);
+            final int checkCount = Math.max(
+                    embedded != null ? embedded.size() : 0,
+                    originalLines.size());
+            for (int li = 0; li < checkCount; li++) {
+                LyricsLine origLine = li < originalLines.size() ? originalLines.get(li) : null;
+                LyricsLine embLine = (embedded != null && li < embedded.size()) ? embedded.get(li) : null;
+                List<Word> wordsToCheck = (embLine != null && !embLine.words().isEmpty())
+                        ? embLine.words()
+                        : (origLine != null ? origLine.words() : Collections.emptyList());
+                if (wordsToCheck.isEmpty()) continue;
+
+                String embText = embLine != null && embLine.text() != null ? embLine.text().trim() : "";
+                String origLineText = origLine != null && origLine.text() != null ? origLine.text().trim() : "";
+                final boolean hasValidWholeLine = !embText.isEmpty()
+                        && !embText.equalsIgnoreCase(origLineText)
+                        && isPurelyLatinScript(embText);
+                final String lineSourceText = !origLineText.isEmpty() ? origLineText : embText;
+                final boolean japaneseSource = ScriptDetector.containsKana(lineSourceText);
                 int singleWordTokens = 0;
-                for (Word w : l.words()) {
+                boolean hasAnyWordRomaji = false;
+                boolean hasMissingNonLatinWord = false;
+                for (Word w : wordsToCheck) {
+                    String origWord = w.text();
                     String r = w.romaji();
                     if (r != null && !r.trim().isEmpty()) {
-                        String origWord = w.text();
+                        hasAnyWordRomaji = true;
+                        if (ScriptDetector.containsKana(r)
+                                || ScriptDetector.contains(r, Character.UnicodeScript.HANGUL)) {
+                            return true;
+                        }
                         for (int ci = 0; ci < r.length(); ci++) {
                             char c = r.charAt(ci);
                             if (c == '~' || c == '～') {
@@ -1201,7 +1304,12 @@ public final class LyricsRomanizer {
                                 }
                             }
                         }
+                    } else if (origWord != null && hasLetterOrDigit(origWord) && !isPurelyLatinScript(origWord)) {
+                        hasMissingNonLatinWord = true;
                     }
+                }
+                if (!hasValidWholeLine && hasAnyWordRomaji && hasMissingNonLatinWord) {
+                    return true;
                 }
                 if (singleWordTokens >= 3 && japaneseSource) {
                     return true;
@@ -1262,13 +1370,21 @@ public final class LyricsRomanizer {
             List<String> alignedChunks = List.of(LocalRomanizer.allocateReading(
                     fullRoma, origWords.size(), guidesForWords(origWords, fullRoma),
                     LocalRomanizer.hasCjkWord(origWords)));
+            boolean allNonLatinCovered = true;
             List<Word> rWords = new ArrayList<>(origWords.size());
             for (int w = 0; w < origWords.size(); w++) {
                 Word ow = origWords.get(w);
                 String chunk = (w < alignedChunks.size()) ? alignedChunks.get(w) : "";
+                String owText = ow.text() != null ? ow.text().trim() : "";
+                if (!owText.isEmpty() && hasLetterOrDigit(owText) && !isPurelyLatinScript(owText)
+                        && chunk.trim().isEmpty()) {
+                    allNonLatinCovered = false;
+                    break;
+                }
                 rWords.add(new Word(ow.startMs(), ow.endMs(), ow.text(), chunk, ow.endsWithSpace(), ow.ruby()));
             }
-            out.add(new LyricsLine(orig.startTimeMs(), orig.endTimeMs(), fullRoma, rWords,
+            out.add(new LyricsLine(orig.startTimeMs(), orig.endTimeMs(), fullRoma,
+                    allNonLatinCovered ? rWords : Collections.emptyList(),
                     orig.agentId(), orig.isDuet(), orig.isBG(), orig.songPart()));
         }
         return out;

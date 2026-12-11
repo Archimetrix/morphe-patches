@@ -13,6 +13,7 @@ package app.morphe.patches.music.layout.buttons.navigation
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
 import app.morphe.patcher.InstructionLocation.MatchAfterWithin
+import app.morphe.patcher.InstructionLocation.MatchFirst
 import app.morphe.patcher.anyInstruction
 import app.morphe.patcher.checkCast
 import app.morphe.patcher.fieldAccess
@@ -200,13 +201,11 @@ internal object HistoryMenuItemFingerprint : Fingerprint(
     returnType = "V",
     parameters = listOf("Landroid/view/Menu;"),
     filters = listOf(
-        resourceLiteral(ResourceType.ID, "history_menu_item"),
+        // Another method first looks up other menu items.
+        resourceLiteral(ResourceType.ID, "history_menu_item", location = MatchFirst()),
         methodCall(smali = "Landroid/view/MenuItem;->setVisible(Z)Landroid/view/MenuItem;"),
         opcode(Opcode.RETURN_VOID, MatchAfterImmediately()),
-    ),
-    custom = { _, classDef ->
-        classDef.methods.count() == 4 || classDef.methods.count() == 5
-    }
+    )
 )
 
 internal object HistoryMenuItemOfflineTabFingerprint : Fingerprint(
@@ -298,5 +297,28 @@ internal object TopBarMenuItemImageViewFingerprint : Fingerprint(
             definingClass = "this",
             type = "Lj$/util/Optional;"
         )
+    )
+)
+
+/**
+ * Sets the icon of every navigation button, the filled icon for the selected one. The app shows which button
+ * is selected only with its icon, and the tab layout selects a tab only when it is tapped,
+ * so no tab is selected after the app starts.
+ */
+internal object NavigationButtonIconsFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "V",
+    parameters = listOf("Ljava/lang/String;"),
+    filters = listOf(
+        methodCall(smali = "Ljava/lang/String;->equals(Ljava/lang/Object;)Z"),
+        opcode(Opcode.MOVE_RESULT, location = MatchAfterImmediately()),
+        resourceLiteral(ResourceType.ID, "icon"),
+        methodCall(
+            smali = "Landroid/view/View;->findViewById(I)Landroid/view/View;",
+            location = MatchAfterWithin(5)
+        ),
+        checkCast("Landroid/widget/ImageView;", location = MatchAfterWithin(5)),
+        methodCall(smali = "Ljava/util/EnumMap;->containsKey(Ljava/lang/Object;)Z"),
+        methodCall(smali = "Landroid/widget/ImageView;->setImageResource(I)V")
     )
 )

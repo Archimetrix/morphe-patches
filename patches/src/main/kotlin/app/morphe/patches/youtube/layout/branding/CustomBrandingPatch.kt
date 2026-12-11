@@ -13,10 +13,12 @@ package app.morphe.patches.youtube.layout.branding
 import app.morphe.patches.shared.layout.branding.baseCustomBrandingPatch
 import app.morphe.patches.youtube.layout.theme.splashAnimationPatch
 import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
+import app.morphe.patches.youtube.misc.fix.bitmap.fixRecycledBitmapPatch
 import app.morphe.patches.youtube.misc.gms.Constants.YOUTUBE_MAIN_ACTIVITY_NAME
 import app.morphe.patches.youtube.misc.gms.Constants.YOUTUBE_PACKAGE_NAME
 import app.morphe.patches.youtube.misc.playservice.is_21_41_or_greater
 import app.morphe.patches.youtube.misc.playservice.is_21_45_or_greater
+import app.morphe.patches.youtube.misc.playservice.is_21_47_or_greater
 import app.morphe.patches.youtube.misc.playservice.versionCheckPatch
 import app.morphe.patches.youtube.misc.settings.PreferenceScreen
 import app.morphe.patches.youtube.shared.Constants.COMPATIBILITY_YOUTUBE
@@ -36,19 +38,23 @@ val customBrandingPatch = baseCustomBrandingPatch(
     mainActivityOnCreateFingerprint = YouTubeActivityOnCreateFingerprint,
     mainActivityName = YOUTUBE_MAIN_ACTIVITY_NAME,
     activityAliasNameWithIntents = $$"com.google.android.youtube.app.honeycomb.Shell$HomeActivity",
-    preferenceScreen = PreferenceScreen.GENERAL,
+    preferenceScreen = PreferenceScreen.APPEARANCE,
     // Alternative launcher icons that YouTube has but does not show in its settings.
     // The aliases are numbered like the icons, so an alias can be reused if YouTube
     // replaces an icon.
     appLauncherIconNames = {
-        if (is_21_41_or_greater) {
-            mapOf(
-                "youtube_icon1" to "ic_launcher_icon1",
-                "youtube_icon2" to "ic_launcher_icon2",
-                "youtube_icon3" to "ic_launcher_icon3"
-            )
-        } else {
-            emptyMap()
+        val iconCount = when {
+            is_21_47_or_greater -> 7
+            is_21_41_or_greater -> 3
+            else -> 0
+        }
+        (1..iconCount).associate { "youtube_icon$it" to "ic_launcher_icon$it" }
+    },
+    iconArrayKeySuffix = {
+        when {
+            is_21_47_or_greater -> "_21_47"
+            is_21_41_or_greater -> "_21_41"
+            else -> ""
         }
     },
 
@@ -57,7 +63,8 @@ val customBrandingPatch = baseCustomBrandingPatch(
             sharedExtensionPatch,
             // Owns the hook that loads the startup animation.
             splashAnimationPatch,
-            versionCheckPatch
+            versionCheckPatch,
+            fixRecycledBitmapPatch
         )
 
         compatibleWith(COMPATIBILITY_YOUTUBE)

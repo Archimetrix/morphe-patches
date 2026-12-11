@@ -18,8 +18,8 @@ package app.morphe.extension.shared.spoof;
 import static app.morphe.extension.shared.patches.AppCheckPatch.IS_YOUTUBE_MUSIC;
 
 import android.net.Uri;
+import android.os.SystemClock;
 
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.google.protobuf.MessageLite;
@@ -73,10 +73,21 @@ public class SpoofVideoStreamsPatch {
         }
     }
 
+    public static final class WebsiteClientAvailability implements Setting.Availability {
+        @Override
+        public boolean isAvailable() {
+            return SharedYouTubeSettings.SPOOF_VIDEO_STREAMS.get() && preferredClient.isWebClient();
+        }
+
+        @Override
+        public List<Setting<?>> getParentSettings() {
+            return List.of(SharedYouTubeSettings.SPOOF_VIDEO_STREAMS);
+        }
+    }
+
     private static final boolean SPOOF_VIDEO_STREAMS = isPatchIncluded()
             && SharedYouTubeSettings.SPOOF_VIDEO_STREAMS.get();
 
-    @NonNull
     private static volatile Locale localeOverride = AppLanguage.DEFAULT.getLocale();
 
     private static volatile ClientType preferredClient = ClientType.VISIONOS_1_02;
@@ -148,6 +159,88 @@ public class SpoofVideoStreamsPatch {
          * If the response failed as a SABR error, and the next request built on the thread is sent without UMP.
          */
         boolean retryWithoutUmp;
+
+        /**
+         * The plain stream request whose transfer is logged when its response ends, or null if none is.
+         */
+        @Nullable
+        String transfer;
+        long transferStartTime;
+        long transferFirstReadTime;
+        long transferBytes;
+        /**
+         * Bytes of the requested range, or -1 if it has no end.
+         */
+        long transferRangeBytes;
+        /**
+         * Bytes per second of media of the stream, or 0 if it is not known.
+         */
+        double streamBytesPerSecond;
+
+        /**
+         * Starts logging the transfer of a plain stream request, to show why playback buffers.
+         */
+        void startTransfer(Uri uri) {
+            transfer = "client: " + uri.getQueryParameter("c") + ", itag: " + uri.getQueryParameter("itag")
+                    + ", range: " + uri.getQueryParameter("range");
+            transferStartTime = SystemClock.elapsedRealtime();
+            transferFirstReadTime = 0;
+            transferBytes = 0;
+            transferRangeBytes = -1;
+            streamBytesPerSecond = 0;
+            try {
+                String range = uri.getQueryParameter("range");
+                final int separatorIndex = range == null ? -1 : range.indexOf('-');
+                if (separatorIndex > 0 && separatorIndex < range.length() - 1) {
+                    transferRangeBytes = Long.parseLong(range.substring(separatorIndex + 1))
+                            - Long.parseLong(range.substring(0, separatorIndex)) + 1;
+                }
+                String contentLength = uri.getQueryParameter("clen");
+                String duration = uri.getQueryParameter("dur");
+                if (contentLength != null && duration != null) {
+                    streamBytesPerSecond = Long.parseLong(contentLength) / Double.parseDouble(duration);
+                }
+            } catch (NumberFormatException ex) {
+                // The url is not logged, as it has the IP address of the device.
+                Logger.printDebug(() -> "Could not read the stream range: " + uri.getQueryParameter("range")
+                        + ", length: " + uri.getQueryParameter("clen") + ", duration: " + uri.getQueryParameter("dur"));
+            }
+        }
+
+        void onTransferRead(int bytes) {
+            if (transferFirstReadTime == 0) {
+                transferFirstReadTime = SystemClock.elapsedRealtime();
+            }
+            transferBytes += bytes;
+        }
+
+        /**
+         * Logs the transfer. The media is received faster than it plays if the speed is above the
+         * playback rate, and the player buffers if it is below.
+         */
+        void endTransfer() {
+            final String request = transfer;
+            transfer = null;
+            final long transferMs = Math.max(1, SystemClock.elapsedRealtime() - transferStartTime);
+            StringBuilder builder = new StringBuilder("Plain stream response: ").append(request);
+            if (transferFirstReadTime == 0) {
+                builder.append(", nothing received in ").append(transferMs).append(" ms");
+            } else {
+                builder.append(", first byte after ").append(transferFirstReadTime - transferStartTime)
+                        .append(" ms, ").append(transferBytes / 1024);
+                if (transferRangeBytes >= 0 && transferBytes < transferRangeBytes) {
+                    builder.append(" of ").append(transferRangeBytes / 1024);
+                }
+                builder.append(" kB in ").append(transferMs).append(" ms");
+                if (streamBytesPerSecond > 0) {
+                    final double mediaSeconds = transferBytes / streamBytesPerSecond;
+                    builder.append(String.format(Locale.US, ", %.1f s of media, speed %.1fx",
+                            mediaSeconds, mediaSeconds * 1000 / transferMs));
+                }
+            }
+            final String message = builder.toString();
+            Logger.printDebug(() -> message);
+        }
     }
 
     private static final ThreadLocal<StreamResponse> streamResponseOnThread = ThreadLocal.withInitial(StreamResponse::new);
@@ -166,7 +259,6 @@ public class SpoofVideoStreamsPatch {
         return false;  // Modified during patching.
     }
 
-    @NonNull
     public static Locale getLocaleOverride() {
         return localeOverride;
     }
@@ -226,7 +318,7 @@ public class SpoofVideoStreamsPatch {
         /**
          * @return Length in seconds, or zero to keep the length of the app.
          */
-        long getVideoLengthSeconds(@NonNull String videoId);
+        long getVideoLengthSeconds(String videoId);
     }
 
     @Nullable
@@ -281,7 +373,7 @@ public class SpoofVideoStreamsPatch {
      * @return If the player response is of a video that is saved and can be played,
      *         such as a video the app is saving. Its streams are the streams the app saves.
      */
-    private static boolean isOfflinePlayerResponse(@NonNull String videoId, @Nullable Object playerProto) {
+    private static boolean isOfflinePlayerResponse(String videoId, @Nullable Object playerProto) {
         try {
             if (!(playerProto instanceof MessageLite message)) {
                 return false;
@@ -777,6 +869,10 @@ public class SpoofVideoStreamsPatch {
             priorityDataSourceOpenOnThread.set(false);
             streamRangeLimitedOnThread.set(false);
             StreamResponse response = Objects.requireNonNull(streamResponseOnThread.get());
+            if (response.transfer != null) {
+                // The previous response of the thread ended before its range did, or its range has no end.
+                response.endTransfer();
+            }
             final boolean retryWithoutUmp = response.retryWithoutUmp;
             response.retryWithoutUmp = false;
             response.checkFirstPart = false;
@@ -792,6 +888,9 @@ public class SpoofVideoStreamsPatch {
             }
             Uri uri = Uri.parse(url);
             response.checkFirstPart = "1".equals(uri.getQueryParameter("ump"));
+            if (Logger.isDebugEnabled()) {
+                response.startTransfer(uri);
+            }
             if (!priorityDataSource) {
                 return url;
             }
@@ -842,6 +941,12 @@ public class SpoofVideoStreamsPatch {
      * @return If the response of a shortened range has ended, and the rest of the range must be requested.
      */
     public static boolean isLimitedStreamRangeFinished(long remainingBytes) {
+        if (remainingBytes == 0) {
+            StreamResponse response = Objects.requireNonNull(streamResponseOnThread.get());
+            if (response.transfer != null) {
+                response.endTransfer();
+            }
+        }
         if (remainingBytes != 0 || !Boolean.TRUE.equals(streamRangeLimitedOnThread.get())) {
             return false;
         }
@@ -857,7 +962,7 @@ public class SpoofVideoStreamsPatch {
      */
     public static void onStreamResponseReadStart(ByteBuffer buffer) {
         StreamResponse response = Objects.requireNonNull(streamResponseOnThread.get());
-        if (response.checkFirstPart) {
+        if (response.checkFirstPart || response.transfer != null) {
             response.readStart = buffer.position();
         }
     }
@@ -871,6 +976,9 @@ public class SpoofVideoStreamsPatch {
      */
     public static void onStreamResponseRead(ByteBuffer buffer) {
         StreamResponse response = Objects.requireNonNull(streamResponseOnThread.get());
+        if (response.transfer != null && buffer.position() > response.readStart) {
+            response.onTransferRead(buffer.position() - response.readStart);
+        }
         if (!response.checkFirstPart || buffer.position() <= response.readStart) {
             return;
         }

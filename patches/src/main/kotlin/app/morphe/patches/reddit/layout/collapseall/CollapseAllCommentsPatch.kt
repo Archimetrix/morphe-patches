@@ -7,28 +7,20 @@
 
 package app.morphe.patches.reddit.layout.collapseall
 
-import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.InstructionLocation.MatchAfterWithin
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.fieldAccess
-import app.morphe.patcher.methodCall
 import app.morphe.patcher.patch.patch
+import app.morphe.patcher.util.addMethod
 import app.morphe.patcher.util.addPatchInterface
-import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
+import app.morphe.patches.reddit.misc.compose.ModifierCompanionFingerprint
 import app.morphe.patches.reddit.misc.settings.settingsPatch
 import app.morphe.patches.reddit.misc.version.is_2026_40_0_or_greater
 import app.morphe.patches.reddit.misc.version.versionCheckPatch
 import app.morphe.patches.reddit.shared.Constants.COMPATIBILITY_REDDIT
 import app.morphe.util.setExtensionIsPatchIncluded
 import com.android.tools.smali.dexlib2.AccessFlags
-import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 import java.util.logging.Logger
 
 private const val EXTENSION_CLASS =
@@ -64,7 +56,7 @@ val collapseAllCommentsPatch = patch(
         // so the comment button of the post page can be told apart from the feed.
         PostActionBarFingerprint.method.addInstruction(
             0,
-            "invoke-static/range { p2 .. p2 }, $EXTENSION_CLASS->" +
+            "invoke-static { p2 }, $EXTENSION_CLASS->" +
                     "registerPostCommentsClick(Lkotlin/jvm/functions/Function0;)V"
         )
 
@@ -81,63 +73,54 @@ val collapseAllCommentsPatch = patch(
  */
 private fun addCollapseAllButton() {
     val buttonClass = ActionBarCommentButtonFingerprint.classDef
-    val commentTestTagsField = ActionBarCommentButtonFingerprint.instructionMatches[1].getFieldAccessed()
 
-    // Reads the comment button test tags, then draws the comment button with them.
-    // There is one draw method for the default action bar and one for the refresh variant.
-    val drawCommentButtonFilters = listOf(
-        fieldAccess(opcode = Opcode.SGET_OBJECT, reference = commentTestTagsField),
-        methodCall(
-            definingClass = "this",
-            returnType = "V",
-            location = MatchAfterWithin(10)
-        )
-    )
+    val composerMatches = ActionBarCommentButtonGroupFingerprint.instructionMatches
+    val startGroup = composerMatches[2].getMethodCalled()
+    val weightedSpacer = composerMatches[3].getMethodCalled()
+    val endGroup = composerMatches[4].getMethodCalled()
 
-    // The comment button of the default action bar is followed by a group of the next button.
-    val composerMatch = Fingerprint(
-        classFingerprint = ActionBarCommentButtonFingerprint,
-        filters = drawCommentButtonFilters + listOf(
-            // startReplaceGroup(key)
-            methodCall(
-                opcode = Opcode.INVOKE_VIRTUAL,
-                parameters = listOf("I"),
-                returnType = "V",
-                location = MatchAfterWithin(2)
-            ),
-            // endReplaceGroup()
-            methodCall(
-                opcode = Opcode.INVOKE_VIRTUAL,
-                parameters = listOf("Z"),
-                returnType = "V"
-            )
-        )
-    ).match()
-    val startGroup = composerMatch.instructionMatches[2].getMethodCalled()
-    val endGroup = composerMatch.instructionMatches[3].getMethodCalled()
+    val spacerMatches = ActionBarCommentRowFingerprint.instructionMatches
+    val widthModifier = spacerMatches[3].getMethodCalled()
+    val spacer = spacerMatches[5].getMethodCalled()
+    val emptyModifier = ModifierCompanionFingerprint.instructionMatches.first().getFieldAccessed()
 
-    val drawButtonMethods = mutableMapOf<MethodReference, MethodReference>()
+    // v0: composer, v1 and v2: scratch.
+    val fixedSpacerSmali = """
+        sget-object v1, $emptyModifier
+        const v2, ${ACTION_BAR_BUTTON_SPACING.toRawBits()}
+        invoke-static { v1, v2 }, $widthModifier
+        move-result-object v1
+        invoke-static { v0, v1 }, $spacer
+    """
 
-    Fingerprint(
-        classFingerprint = ActionBarCommentButtonFingerprint,
-        filters = drawCommentButtonFilters
-    ).matchAll().forEach { match ->
+    val drawButtonMethods = mutableMapOf<Pair<String, MethodReference>, MethodReference>()
+    DrawCommentButtonFingerprint.matchAll().forEach { match ->
         val drawCall = match.instructionMatches[1]
         val drawButton = drawCall.getMethodCalled()
-        val drawButtonMethod = drawButtonMethods.getOrPut(drawButton) {
-            val (registers, smali) = getDrawButtonSmali(drawButton, startGroup, endGroup)
-            ImmutableMethod(
-                buttonClass.type,
-                "patch_drawCollapseAllButton",
-                drawButton.parameterTypes.map { ImmutableMethodParameter(it.toString(), null, null) },
-                "V",
-                AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
-                null,
-                null,
-                MutableMethodImplementation(registers)
-            ).toMutable().apply {
-                addInstructionsWithLabels(0, smali)
-            }.also(buttonClass.methods::add)
+
+        val (name, spacerSmali) = when (match.method) {
+            // The next buttons of this row each draw a weighted spacer before them.
+            ActionBarCommentButtonGroupFingerprint.method -> "patch_drawCollapseAllButtonInWeightedRow" to """
+                const/4 v1, 0x0
+                invoke-static { v0, v1 }, $weightedSpacer
+            """
+            ActionBarCommentRowFingerprint.method -> "patch_drawCollapseAllButtonInCommentRow" to """
+                invoke-static { }, $EXTENSION_CLASS->addCommentRowSpacer()Z
+                move-result v1
+                if-eqz v1, :no_spacer
+                $fixedSpacerSmali
+                :no_spacer
+            """
+            else -> "patch_drawCollapseAllButton" to fixedSpacerSmali
+        }
+
+        val drawButtonMethod = drawButtonMethods.getOrPut(name to drawButton) {
+            buttonClass.addMethod(
+                name = name,
+                accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC),
+                parameters = drawButton.parameterTypes.map { it.toString() },
+                smali = getDrawButtonSmali(drawButton, startGroup, endGroup, spacerSmali)
+            )
         }
 
         match.method.apply {
@@ -159,14 +142,13 @@ private fun addCollapseAllButton() {
  * The parameters of [drawButton] are: action, icon, ..., composer, changed flags, optional default flags.
  * The button is drawn with the same arguments as the comment button, except for its own action and
  * icon, no label, and no changed flags (Compose then compares all arguments).
- *
- * @return The number of registers and the smali.
  */
 private fun getDrawButtonSmali(
     drawButton: MethodReference,
     startGroup: MethodReference,
-    endGroup: MethodReference
-): Pair<Int, String> {
+    endGroup: MethodReference,
+    spacerSmali: String
+): String {
     val actionConstructor = ActionBarActionConstructorFingerprint.method
     val onClickField = ActionBarActionConstructorFingerprint.instructionMatches.first().getFieldAccessed()
     val labelType = actionConstructor.parameterTypes[1].toString()
@@ -179,9 +161,6 @@ private fun getDrawButtonSmali(
     val changedIndex = composerIndex + 1
 
     // v0: composer, v1: scratch, v2 and up: arguments of the draw call.
-    // The action constructor call needs v2 to v10.
-    val localRegisters = maxOf(2 + parameterTypes.size, 11)
-
     val arguments = parameterTypes.withIndex().drop(2).joinToString("\n") { (index, type) ->
         val register = "v${2 + index}"
         when {
@@ -191,7 +170,7 @@ private fun getDrawButtonSmali(
         }
     }
 
-    return localRegisters + parameterTypes.size to """
+    return """
         move-object/from16 v0, p$composerIndex
         check-cast v0, ${startGroup.definingClass}
         const v1, $BUTTON_GROUP_KEY
@@ -202,6 +181,8 @@ private fun getDrawButtonSmali(
         invoke-static { v1 }, $EXTENSION_CLASS->showCollapseAllButton(Lkotlin/jvm/functions/Function0;)Z
         move-result v1
         if-eqz v1, :end
+
+        $spacerSmali
 
         # Action: no label, default modifier, enabled.
         new-instance v2, ${actionConstructor.definingClass}
@@ -288,6 +269,6 @@ private fun hookCommentTree() {
     // The tree that last applied an operation is the one of the post that is open.
     applyOperation.addInstruction(
         0,
-        "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->setCommentTree($COMMENT_TREE_INTERFACE)V"
+        "invoke-static { p0 }, $EXTENSION_CLASS->setCommentTree($COMMENT_TREE_INTERFACE)V"
     )
 }

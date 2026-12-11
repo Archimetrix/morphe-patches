@@ -52,7 +52,7 @@ val keywordFiltersPatch = patch(
         FeedElementProcessorFingerprint.method.addInstructions(
             0,
             """
-                invoke-static/range { p2 .. p2 }, $EXTENSION_CLASS->filterFeedElements(Ljava/util/List;)Ljava/util/List;
+                invoke-static { p2 }, $EXTENSION_CLASS->filterFeedElements(Ljava/util/List;)Ljava/util/List;
                 move-result-object p2
             """
         )
@@ -61,17 +61,12 @@ val keywordFiltersPatch = patch(
         LinkConstructorFingerprint.method.apply {
             addInstruction(
                 indexOfFirstInstructionReversedOrThrow(Opcode.RETURN_VOID),
-                "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->setLink(Lcom/reddit/domain/model/Link;)V"
+                "invoke-static { p0 }, $EXTENSION_CLASS->setLink(Lcom/reddit/domain/model/Link;)V"
             )
         }
 
         // The base class of all feed elements has a public link id method.
-        Fingerprint(
-            definingClass = PostTitleElementToStringFingerprint.originalClassDef.superclass!!,
-            name = "getLinkId",
-            parameters = listOf(),
-            returnType = "Ljava/lang/String;"
-        ).classDef.interfaces.add(FEED_ELEMENT_INTERFACE)
+        FeedElementGetLinkIdFingerprint.classDef.interfaces.add(FEED_ELEMENT_INTERFACE)
 
         /**
          * After each field is set, passes the feed element and the field value to an extension method.

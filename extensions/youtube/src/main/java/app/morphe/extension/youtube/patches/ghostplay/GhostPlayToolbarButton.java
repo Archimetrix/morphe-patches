@@ -19,6 +19,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -38,6 +39,7 @@ import app.morphe.extension.shared.ResourceUtils;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.theme.ThemeUtils;
 import app.morphe.extension.shared.ui.Dim;
+import app.morphe.extension.shared.ui.ViewDirection;
 import app.morphe.extension.youtube.settings.Settings;
 import app.morphe.extension.youtube.shared.NavigationBar;
 import app.morphe.extension.youtube.shared.ShortsPlayerState;
@@ -173,12 +175,37 @@ public final class GhostPlayToolbarButton {
                     positionNextToActionMenu(c, p, observedMenuRef, layoutListener);
                 };
 
+                // Some toolbars move without a new layout, such as the pinned toolbar of the You tab
+                // that is offset while the page scrolls, so the button follows the menu before every frame.
+                // Closing search results does not lay out the toolbar again either,
+                // so the hidden button is shown again here.
+                ViewTreeObserver.OnPreDrawListener menuFollower = () -> {
+                    FrameLayout c = containerRef.get();
+                    LinearLayout p = pillRef.get();
+                    if (c == null || p == null) {
+                        return true;
+                    }
+                    if (p.getVisibility() == View.VISIBLE) {
+                        View menu = observedMenuRef.view.get();
+                        if (menu != null) {
+                            alignWithMenu(c, p, menu);
+                        }
+                    } else if (!shouldHideForCurrentScreen()) {
+                        positionNextToActionMenu(c, p, observedMenuRef, layoutListener);
+                    }
+                    return true;
+                };
+
                 toolbarContainer.addOnLayoutChangeListener(containerLayoutListener);
                 pill.addOnLayoutChangeListener(layoutListener);
+                if (pill.isAttachedToWindow()) {
+                    pill.getViewTreeObserver().addOnPreDrawListener(menuFollower);
+                }
 
                 pill.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                     @Override
                     public void onViewAttachedToWindow(@NonNull View v) {
+                        v.getViewTreeObserver().addOnPreDrawListener(menuFollower);
                         FrameLayout c = containerRef.get();
                         if (c != null) {
                             positionNextToActionMenu(c, pill, observedMenuRef, layoutListener);
@@ -187,6 +214,7 @@ public final class GhostPlayToolbarButton {
 
                     @Override
                     public void onViewDetachedFromWindow(@NonNull View v) {
+                        v.getViewTreeObserver().removeOnPreDrawListener(menuFollower);
                         FrameLayout c = containerRef.get();
                         if (c != null) {
                             c.removeOnLayoutChangeListener(containerLayoutListener);
@@ -248,9 +276,9 @@ public final class GhostPlayToolbarButton {
             icon.setImageResource(iconId);
         }
 
+        pill.setPadding(Dim.dp(6), Dim.dp(4), Dim.dp(6), Dim.dp(4));
+        pill.setBackground(null);
         if (active) {
-            pill.setPadding(Dim.dp(6), Dim.dp(4), Dim.dp(6), Dim.dp(4));
-            pill.setBackground(null);
             icon.setColorFilter(ThemeUtils.getAppForegroundColor(), PorterDuff.Mode.SRC_IN);
             if (rem > 0) {
                 timerLabel.setVisibility(View.VISIBLE);
@@ -261,14 +289,12 @@ public final class GhostPlayToolbarButton {
             }
             pill.setContentDescription(str("morphe_ghost_play_session_on_toast"));
         } else {
-            pill.setPadding(Dim.dp(6), Dim.dp(4), Dim.dp(6), Dim.dp(4));
-            pill.setBackground(null);
             icon.setColorFilter(
                     GhostTheme.adjustAlpha(ThemeUtils.getAppForegroundColor(), 0.72f),
                     PorterDuff.Mode.SRC_IN
             );
             timerLabel.setVisibility(View.GONE);
-            pill.setContentDescription(str("morphe_ghost_play_dialog_title"));
+            pill.setContentDescription(str("morphe_ghost_play_screen_title"));
         }
 
         if (animate && GhostTheme.areAnimationsEnabled(pill.getContext())) {
@@ -323,13 +349,20 @@ public final class GhostPlayToolbarButton {
         }
 
         final int pillWidth = pill.getWidth();
-        final int pillHeight = pill.getHeight();
-        if (container.getWidth() <= 0 || pillWidth <= 0 || pillHeight <= 0) {
+        if (container.getWidth() <= 0 || pillWidth <= 0 || pill.getHeight() <= 0) {
             return; // Not laid out yet. Called again after the layout.
         }
 
         reserveMenuSpace(actionMenu, pillWidth + Dim.dp2);
+        alignWithMenu(container, pill, actionMenu);
+    }
 
+    private static void alignWithMenu(FrameLayout container, LinearLayout pill, View actionMenu) {
+        final int pillWidth = pill.getWidth();
+        final int pillHeight = pill.getHeight();
+        if (pillWidth <= 0 || pillHeight <= 0) {
+            return;
+        }
         int[] containerLoc = new int[2];
         int[] menuLoc = new int[2];
         container.getLocationInWindow(containerLoc);
@@ -337,7 +370,7 @@ public final class GhostPlayToolbarButton {
 
         final int menuLeft = menuLoc[0] - containerLoc[0];
         final int menuTop = menuLoc[1] - containerLoc[1];
-        final float targetX = actionMenu.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+        final float targetX = ViewDirection.isRightToLeft(actionMenu)
                 ? menuLeft + actionMenu.getWidth() - pillWidth
                 : menuLeft;
         final float targetY = menuTop + (actionMenu.getHeight() - pillHeight) / 2f;

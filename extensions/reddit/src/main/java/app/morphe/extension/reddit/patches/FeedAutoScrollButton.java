@@ -45,13 +45,13 @@ import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.ui.Dim;
 
 /**
- * Play and stop button of {@link FeedAutoScrollPatch}.
+ * Floating play and pause button of {@link FeedAutoScrollPatch}.
  */
 final class FeedAutoScrollButton {
 
     private static final int FRAME_CONTAINER_ID = ResourceUtils.getIdentifier(ResourceType.ID, "frame_container");
     private static final int PLAY_ICON = ResourceUtils.getIdentifier(ResourceType.DRAWABLE, "icon_play_fill");
-    private static final int STOP_ICON = ResourceUtils.getIdentifier(ResourceType.DRAWABLE, "icon_stop_fill");
+    private static final int PAUSE_ICON = ResourceUtils.getIdentifier(ResourceType.DRAWABLE, "icon_pause_fill");
 
     private static final String OVERLAY_TAG = "morphe_feed_auto_scroll_overlay";
 
@@ -133,7 +133,7 @@ final class FeedAutoScrollButton {
                     touchingButton = button.getVisibility() == VISIBLE
                             && buttonRect.contains((int) event.getX(), (int) event.getY());
                     if (!touchingButton) {
-                        FeedAutoScrollPatch.stop();
+                        FeedAutoScrollPatch.onTouchDown(event.getDownTime());
                     }
                 }
 
@@ -177,7 +177,14 @@ final class FeedAutoScrollButton {
             final int margin = leftInset + (isTablet ? Dim.dp24 : Dim.dp16);
             params.setMarginStart(margin);
             params.leftMargin = margin;
-            params.bottomMargin = bottomInset + (isTablet ? Dim.dp24 : Dim.dp(PHONE_BOTTOM_MARGIN_DP));
+            if (isTablet) {
+                final int clearance = GlassNavigationBarSearchButton.getRailButtonClearance();
+                params.bottomMargin = clearance > 0
+                        ? clearance + Dim.dp12
+                        : bottomInset + Dim.dp24;
+            } else {
+                params.bottomMargin = bottomInset + Dim.dp(PHONE_BOTTOM_MARGIN_DP);
+            }
             button.setLayoutParams(params);
         }
 
@@ -339,20 +346,33 @@ final class FeedAutoScrollButton {
 
         ImageView button = buttonRef.get();
         if (button != null) {
-            button.setVisibility(show ? View.VISIBLE : View.GONE);
+            button.setVisibility(show && !NavigationShortcuts.isAutoScrollShortcutShown()
+                    ? View.VISIBLE
+                    : View.GONE);
         }
     }
 
+    static void onSearchButtonChanged() {
+        Utils.runOnMainThread(() -> {
+            ImageView button = buttonRef.get();
+            if (button != null && button.getParent() instanceof Overlay overlay) {
+                overlay.updateButtonMargins();
+            }
+        });
+    }
+
     static void onScrollStateChanged() {
+        final boolean scrolling = FeedAutoScrollPatch.isScrolling();
+        NavigationShortcuts.setAutoScrollScrolling(scrolling);
+
         ImageView button = buttonRef.get();
         if (button == null) {
             return;
         }
 
-        final boolean scrolling = FeedAutoScrollPatch.isScrolling();
-        button.setImageResource(scrolling ? STOP_ICON : PLAY_ICON);
+        button.setImageResource(scrolling ? PAUSE_ICON : PLAY_ICON);
         button.setContentDescription(str(scrolling
-                ? "morphe_feed_auto_scroll_stop"
+                ? "morphe_feed_auto_scroll_pause"
                 : "morphe_feed_auto_scroll_start"));
     }
 }

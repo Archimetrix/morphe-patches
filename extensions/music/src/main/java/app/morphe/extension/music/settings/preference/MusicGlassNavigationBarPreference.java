@@ -33,11 +33,11 @@ public class MusicGlassNavigationBarPreference extends GlassNavigationBarSizePre
     };
 
     private static final String[] TITLES = {
-            "morphe_music_navigation_bar_glass_size_height",
-            "morphe_music_navigation_bar_glass_size_width",
-            "morphe_music_navigation_bar_glass_size_button_spacing",
-            "morphe_music_navigation_bar_glass_opacity_title",
-            "morphe_music_navigation_bar_glass_rim_title"
+            "morphe_navigation_bar_glass_size_height",
+            "morphe_navigation_bar_glass_size_width",
+            "morphe_navigation_bar_glass_size_button_spacing",
+            "morphe_music_opacity_title",
+            "morphe_music_rim_brightness_title"
     };
 
     private static final int INDEX_OPACITY = 3;
@@ -59,7 +59,7 @@ public class MusicGlassNavigationBarPreference extends GlassNavigationBarSizePre
 
     @Override
     protected String getButtonsShownKey() {
-        return "morphe_music_navigation_bar_glass_size_buttons_shown";
+        return "morphe_navigation_bar_glass_size_buttons_shown";
     }
 
     @Override
@@ -88,6 +88,16 @@ public class MusicGlassNavigationBarPreference extends GlassNavigationBarSizePre
     }
 
     @Override
+    protected float getCornerRadiusFraction() {
+        return MusicGlassNavigationBar.getCornerRadiusFraction();
+    }
+
+    @Override
+    protected boolean isFullWidth() {
+        return Settings.NAVIGATION_BAR_GLASS_FULL_WIDTH.get();
+    }
+
+    @Override
     protected boolean isIndicatorShown() {
         return !Settings.NAVIGATION_BAR_GLASS_HIDE_INDICATOR.get();
     }
@@ -95,8 +105,8 @@ public class MusicGlassNavigationBarPreference extends GlassNavigationBarSizePre
     @Override
     protected PreviewButtons getButtons() {
         // The icons, the labels and the selected button of the last glass navigation bar.
-        PreviewButtons buttons = PreviewButtons.fromLastBar(
-                MusicGlassNavigationBar.BUTTON_ICONS, MusicGlassNavigationBar.BUTTON_LABEL);
+        PreviewButtons buttons = PreviewButtons.fromLastBar(MusicGlassNavigationBar.BUTTON_ICONS,
+                MusicGlassNavigationBar.BUTTON_LABEL, MusicGlassNavigationBar.getSelectedButton());
         if (!buttons.isEmpty()) return buttons;
 
         // The usual buttons, if no navigation bar with the glass was shown yet.

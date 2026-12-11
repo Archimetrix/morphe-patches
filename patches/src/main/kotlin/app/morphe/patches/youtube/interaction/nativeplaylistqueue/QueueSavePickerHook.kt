@@ -8,12 +8,11 @@
 package app.morphe.patches.youtube.interaction.nativeplaylistqueue
 
 import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.addPatchInterface
-import app.morphe.patcher.util.findFreeRegister
 import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.matchSingle
 import app.morphe.patcher.util.p0Register
-import app.morphe.util.addInstructionsAtControlFlowLabel
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
@@ -24,8 +23,7 @@ private const val LIST = "Ljava/util/List;"
 internal fun installQueueSavePicker(endpointType: String) {
     installQueueSaveFeedback(endpointType)
 
-    val request = QueueSaveRequestFingerprint.originalClassDef
-    val picker = queueSavePickerFingerprint(request.type).match()
+    val picker = QueueSavePickerFingerprint.match()
     val factory = queueSavePickerFactoryFingerprint(
         picker.originalClassDef.type, endpointType
     ).match()
@@ -33,8 +31,7 @@ internal fun installQueueSavePicker(endpointType: String) {
     val serialize = factory.instructionMatches[1]
     val serializeCall = serialize.getInstruction<FiveRegisterInstruction>()
     val putArguments = factory.instructionMatches.last().getInstruction<FiveRegisterInstruction>()
-    check(serializeCall.registerC == factory.originalMethod.p0Register + 1 &&
-            serializeCall.registerC <= 15 && putArguments.registerC <= 15) {
+    check(serializeCall.registerC == factory.originalMethod.p0Register + 1) {
         "Native playlist queue: picker must serialize its original endpoint after constructing arguments"
     }
 
@@ -69,13 +66,11 @@ internal fun installQueueSavePicker(endpointType: String) {
     val responseCast = response.instructionMatches.first()
     val responseType = responseCast.instruction.getReference<TypeReference>()!!.type
     val responseRegister = (responseCast.instruction as OneRegisterInstruction).registerA
-    val responsePickerRegister = response.method.findFreeRegister(responseCast.index + 1, responseRegister, response.method.p0Register)
-    check(responsePickerRegister <= 15 && responseRegister <= 15 && response.method.p0Register <= 15)
     response.method.addInstructionsAtControlFlowLabel(
         responseCast.index + 1,
         """
-            iget-object v$responsePickerRegister, p0, $callbackPicker
-            invoke-static {v$responsePickerRegister, v$responseRegister}, $SAVE_ACTIONS_CLASS->onPickerResponse(${SAVE_PICKER_INTERFACE}Lcom/google/protobuf/MessageLite;)Lcom/google/protobuf/MessageLite;
+            iget-object t0, p0, $callbackPicker
+            invoke-static {t0, v$responseRegister}, $SAVE_ACTIONS_CLASS->onPickerResponse(${SAVE_PICKER_INTERFACE}Lcom/google/protobuf/MessageLite;)Lcom/google/protobuf/MessageLite;
             move-result-object v$responseRegister
             check-cast v$responseRegister, $responseType
         """

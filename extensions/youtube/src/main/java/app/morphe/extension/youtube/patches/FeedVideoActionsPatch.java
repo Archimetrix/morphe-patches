@@ -14,6 +14,7 @@ import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Handler;
@@ -22,6 +23,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.support.v7.widget.RecyclerView;
 import android.text.TextUtils;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -41,6 +43,7 @@ import com.google.protobuf.MessageLite;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -58,6 +61,7 @@ import app.morphe.extension.shared.StringRef;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.innertube.utils.AuthUtils;
 import app.morphe.extension.shared.spoof.SpoofAppVersionPatch;
+import app.morphe.extension.shared.ui.ViewDirection;
 import app.morphe.extension.youtube.innertube.PlaylistEdit;
 import app.morphe.extension.shared.innertube.queue.PlaylistQueueRenderer;
 import app.morphe.extension.youtube.patches.queue.NativePlaylistQueuePatch;
@@ -65,6 +69,7 @@ import app.morphe.extension.youtube.patches.utils.FeedVideoCardsPatch;
 import app.morphe.extension.youtube.patches.utils.FlyoutUtils;
 import app.morphe.extension.youtube.patches.utils.requests.GetPlaylistItemsRequest;
 import app.morphe.extension.youtube.settings.Settings;
+import app.morphe.extension.youtube.shared.NavigationBar;
 
 /**
  * Feed video actions.
@@ -99,7 +104,8 @@ public final class FeedVideoActionsPatch {
     /** Also used by FeedVideoCardsPatch, which checks the cards only if a feature needs them. */
     public static final boolean QUEUE_BUTTON_ENABLED = Settings.NATIVE_QUEUE_THUMBNAIL_BUTTON.get()
             && AddToQueuePatch.isPatchIncluded() && NativePlaylistQueuePatch.isPatchIncluded();
-    private static final boolean ENABLED = LONG_PRESS_MENU || WATCH_LATER_BUTTON || QUEUE_BUTTON_ENABLED;
+    private static final boolean CARD_ACTIONS_ENABLED = LONG_PRESS_MENU || WATCH_LATER_BUTTON || QUEUE_BUTTON_ENABLED;
+    private static final boolean ENABLED = CARD_ACTIONS_ENABLED || FeedThumbnailScrubPatch.ENABLED;
 
     private static boolean isQueueButtonEnabled() {
         return QUEUE_BUTTON_ENABLED && AddToQueuePatch.isNativeQueueEnabled();
@@ -120,6 +126,8 @@ public final class FeedVideoActionsPatch {
     /** Allowed overlap of the video details and the thumbnail. */
     private static final int THUMBNAIL_OVERLAP_DP = 8;
     private static final int MENU_BUTTON_MIN_DP = 20;
+    /** The cards of a shelf that scrolls horizontally, such as the news shelf, have a menu button of 18 dp. */
+    private static final int SHELF_MENU_BUTTON_MIN_DP = 16;
     private static final int MENU_BUTTON_MAX_DP = 72;
     /**
      * The menu button is in the end part of the video: the right part, or the left part
@@ -171,9 +179,15 @@ public final class FeedVideoActionsPatch {
     private static final StringRef VIDEO_ID_NOT_FOUND = StringRef.sfc("morphe_queue_manager_check_failed_video_id");
 
     private static final int GESTURE_NONE = 0;
-    private static final int GESTURE_LONG_PRESS_PENDING = 1;
+    /** Waiting for a long press, a thumbnail scrub, or both, as told by longPressPending and scrubState. */
+    private static final int GESTURE_PENDING = 1;
     private static final int GESTURE_BADGE = 2;
     private static final int GESTURE_CONSUMED = 3;
+    private static final int GESTURE_SCRUBBING = 4;
+
+    private static final int SCRUB_NONE = 0;
+    private static final int SCRUB_PENDING = 1;
+    private static final int SCRUB_ARMED = 2;
 
     private static final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -181,7 +195,10 @@ public final class FeedVideoActionsPatch {
     private static final Map<ComponentHost, VideoCard> cards = new WeakHashMap<>();
 
     private static WeakReference<ComponentHost> gestureHostRef = new WeakReference<>(null);
+    private static WeakReference<ViewParent> disallowInterceptParentRef = new WeakReference<>(null);
     private static int gestureMode = GESTURE_NONE;
+    private static boolean longPressPending;
+    private static int scrubState = SCRUB_NONE;
     @Nullable
     private static ThumbnailButtonContainer.ThumbnailButton gestureButton;
     private static float downX, downY;
@@ -195,6 +212,7 @@ public final class FeedVideoActionsPatch {
     private static boolean dispatchingCancel;
 
     private static final Runnable longPressRunnable = FeedVideoActionsPatch::onLongPressTimeout;
+    private static final Runnable scrubArmRunnable = FeedVideoActionsPatch::onScrubArmTimeout;
     /** Shorter than a normal long press, but longer than any tap. */
     private static final long BADGE_LONG_PRESS_TIMEOUT_MS = 300;
     private static final Runnable badgeLongPressRunnable = FeedVideoActionsPatch::onBadgeLongPressTimeout;
@@ -244,12 +262,6 @@ public final class FeedVideoActionsPatch {
         return false; // Modified during patching.
     }
 
-    /** Implemented on the native browse fragment, which Android tags on its root view. */
-    public interface BrowsePage {
-        @Nullable
-        String patch_getBrowseId();
-    }
-
     /**
      * The page of the view, and not the page that was opened last, decides it,
      * as the related videos below the player are shown on top of the page they were opened from.
@@ -257,7 +269,7 @@ public final class FeedVideoActionsPatch {
     private static boolean isOnPlaylistPage(View view) {
         for (View current = view; current != null;
              current = current.getParent() instanceof View parent ? parent : null) {
-            if (current.getTag(FRAGMENT_VIEW_TAG) instanceof BrowsePage page) {
+            if (current.getTag(FRAGMENT_VIEW_TAG) instanceof NavigationBar.BrowsePage page) {
                 String browseId = page.patch_getBrowseId();
                 return browseId != null && browseId.startsWith(PLAYLIST_BROWSE_ID_PREFIX);
             }
@@ -437,6 +449,9 @@ public final class FeedVideoActionsPatch {
 
         @Override
         public void draw(@NonNull Canvas canvas) {
+            if (GlassThumbnailBadgesPatch.isDrawingCopy()) {
+                return;
+            }
             ComponentHost host = hostRef.get();
             if (host != null && FeedVideoCardsPatch.isPlaylistCard(host)) {
                 // The card is a playlist or a mix.
@@ -447,12 +462,15 @@ public final class FeedVideoActionsPatch {
             // over it, away from its mute button.
             final boolean inline = host != null && FeedVideoCardsPatch.isCardPlayingInline(host);
             final int saveCount = canvas.save();
-            canvas.translate(bounds.left + (inline ? inlineOffsetX : 0), bounds.top + (inline ? inlineOffsetY : 0));
+            final int originX = bounds.left + (inline ? inlineOffsetX : 0);
+            final int originY = bounds.top + (inline ? inlineOffsetY : 0);
+            canvas.translate(originX, originY);
+            View owner = ownerRef.get();
             if (watchLater.isShown()) {
-                watchLater.draw(canvas);
+                watchLater.draw(canvas, owner, originX, originY);
             }
             if (queueButton.isShown()) {
-                queueButton.draw(canvas);
+                queueButton.draw(canvas, owner, originX, originY);
             }
             canvas.restoreToCount(saveCount);
         }
@@ -492,6 +510,9 @@ public final class FeedVideoActionsPatch {
          */
         private final class ThumbnailButton extends Drawable {
             private final Paint backgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final GlassThumbnailBadgesPatch.Glass glass = new GlassThumbnailBadgesPatch.Glass();
+            private final float[] glassRadii = new float[8];
+            private final RectF glassBounds = new RectF();
             private boolean pressed;
             final boolean isQueue;
 
@@ -513,10 +534,28 @@ public final class FeedVideoActionsPatch {
 
             @Override
             public void draw(@NonNull Canvas canvas) {
+                draw(canvas, null, 0, 0);
+            }
+
+            /**
+             * @param owner   The view whose overlay the buttons are drawn on, or null if not glass.
+             * @param originX Where the canvas starts, relative to the owner.
+             */
+            void draw(Canvas canvas, @Nullable View owner, int originX, int originY) {
                 Rect bounds = getBounds();
-                backgroundPaint.setAlpha(pressed ? BADGE_PRESSED_ALPHA : BADGE_ALPHA);
-                canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(),
-                        bounds.width() / 2f, backgroundPaint);
+                final float radius = bounds.width() / 2f;
+                glassBounds.set(bounds);
+                Arrays.fill(glassRadii, radius);
+                if (owner != null && glass.draw(canvas, owner, glassBounds, glassRadii, originX, originY, 255)) {
+                    if (pressed) {
+                        backgroundPaint.setColor(GlassThumbnailBadgesPatch.PRESSED_COLOR);
+                        canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(), radius, backgroundPaint);
+                        backgroundPaint.setColor(BADGE_COLOR);
+                    }
+                } else {
+                    backgroundPaint.setAlpha(pressed ? BADGE_PRESSED_ALPHA : BADGE_ALPHA);
+                    canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(), radius, backgroundPaint);
+                }
 
                 Drawable icon = isQueue ? getQueueIcon()
                         : getWatchLaterIcon(videoId != null && savedVideos.containsKey(videoId));
@@ -615,11 +654,13 @@ public final class FeedVideoActionsPatch {
         rect.set(0, 0, view.getWidth(), view.getHeight());
         root.offsetDescendantRectToMyCoords(view, rect);
 
-        final int min = dp(root, MENU_BUTTON_MIN_DP);
+        final boolean shelfCard = root.getParent() instanceof View list
+                && (list.canScrollHorizontally(1) || list.canScrollHorizontally(-1));
+        final int min = dp(root, shelfCard ? SHELF_MENU_BUTTON_MIN_DP : MENU_BUTTON_MIN_DP);
         final int max = dp(root, MENU_BUTTON_MAX_DP);
         final int width = root.getWidth();
         // The channel avatar has the same size, at the start side.
-        final boolean atEndSide = root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+        final boolean atEndSide = ViewDirection.isRightToLeft(root)
                 ? rect.centerX() <= width * (1 - MENU_BUTTON_MIN_CENTER_X)
                 : rect.centerX() >= width * MENU_BUTTON_MIN_CENTER_X;
         if (rect.width() < min || rect.width() > max || rect.height() < min || rect.height() > max || !atEndSide) {
@@ -629,7 +670,7 @@ public final class FeedVideoActionsPatch {
             return rect.top >= width * THUMBNAIL_RATIO - dp(root, THUMBNAIL_OVERLAP_DP);
         }
         return rect.centerY() >= sideThumbnail.top && rect.centerY() <= sideThumbnail.bottom
-                && (root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                && (ViewDirection.isRightToLeft(root)
                 ? rect.right <= sideThumbnail.left : rect.left >= sideThumbnail.right);
     }
 
@@ -939,7 +980,9 @@ public final class FeedVideoActionsPatch {
                     bestMatch[0] = child;
                 }
             }
-            if (child instanceof ViewGroup childGroup
+            // The buttons of a list in the card, such as the cards of a shelf, are of its items.
+            if (child instanceof ViewGroup childGroup && !(child instanceof RecyclerView)
+                    && !FeedVideoCardsPatch.isHorizontalList(child)
                     && findMenuButton(root, childGroup, learned, videoTexts, rect, bestMatch, sideThumbnail)) {
                 return true;
             }
@@ -1017,7 +1060,8 @@ public final class FeedVideoActionsPatch {
         VideoCard card = cards.get(host);
         View menuButton = null;
         View sideThumbnail = null;
-        if (isVideoShaped(host)) {
+        // Posts with many images are shaped like a video, and show their images in a list that scrolls sideways.
+        if (isVideoShaped(host) && !FeedVideoCardsPatch.hasHorizontalList(host)) {
             String learned = getLearnedPattern(host);
             menuButton = findMenuButton(host, learned);
             // Until the menu button is learned, buttons are found only by their shape,
@@ -1098,6 +1142,12 @@ public final class FeedVideoActionsPatch {
             return;
         }
         try {
+            if (FeedThumbnailScrubPatch.ENABLED) {
+                FeedThumbnailScrubPatch.onCardRebound(host, videoId);
+            }
+            if (!CARD_ACTIONS_ENABLED) {
+                return;
+            }
             // Litho reuses the host for other content, such as another video or a row of Shorts,
             // which is known by its description before its texts are drawn.
             VideoCard card = cards.get(host);
@@ -1141,10 +1191,16 @@ public final class FeedVideoActionsPatch {
             final boolean gestureEnded = action == MotionEvent.ACTION_UP
                     || action == MotionEvent.ACTION_CANCEL;
 
-            // A second finger is a zoom or a scroll, never a long press.
-            if (action == MotionEvent.ACTION_POINTER_DOWN && gestureMode == GESTURE_LONG_PRESS_PENDING) {
-                resetGesture();
-                return false;
+            // A second finger is a zoom or a scroll, never a long press or a scrub.
+            if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                if (gestureMode == GESTURE_PENDING) {
+                    resetGesture();
+                    return false;
+                }
+                if (gestureMode == GESTURE_SCRUBBING) {
+                    resetGesture();
+                    return true;
+                }
             }
             switch (gestureMode) {
                 case GESTURE_BADGE -> {
@@ -1175,13 +1231,64 @@ public final class FeedVideoActionsPatch {
                     }
                     return true;
                 }
-                case GESTURE_LONG_PRESS_PENDING -> {
+                case GESTURE_PENDING -> {
                     if (gestureEnded) {
                         resetGesture();
-                    } else if (action == MotionEvent.ACTION_MOVE && hasMoved(host, event)) {
-                        resetGesture();
+                        return false;
+                    }
+                    if (action == MotionEvent.ACTION_MOVE) {
+                        if (longPressPending && hasMoved(host, event)) {
+                            longPressPending = false;
+                            handler.removeCallbacks(longPressRunnable);
+                        }
+                        if (scrubState != SCRUB_NONE) {
+                            final float touchSlop = ViewConfiguration.get(host.getContext()).getScaledTouchSlop();
+                            FeedThumbnailStoryboard.MoveDecision decision = FeedThumbnailStoryboard.evaluateMove(
+                                    scrubState == SCRUB_ARMED,
+                                    event.getX() - downX,
+                                    event.getY() - downY,
+                                    event.getRawX() - downRawX,
+                                    event.getRawY() - downRawY,
+                                    touchSlop,
+                                    hasHostMoved(host)
+                            );
+                            if (decision == FeedThumbnailStoryboard.MoveDecision.START_SCRUB) {
+                                longPressPending = false;
+                                handler.removeCallbacks(longPressRunnable);
+                                handler.removeCallbacks(scrubArmRunnable);
+                                scrubState = SCRUB_NONE;
+                                gestureMode = GESTURE_SCRUBBING;
+                                ViewParent parent = host.getParent();
+                                if (parent != null) {
+                                    parent.requestDisallowInterceptTouchEvent(true);
+                                    disallowInterceptParentRef = new WeakReference<>(parent);
+                                }
+                                cancelChildrenTouch(host);
+                                FeedThumbnailScrubPatch.startScrubbing(event.getX(), event.getY());
+                                return true;
+                            }
+                            if (decision == FeedThumbnailStoryboard.MoveDecision.DISARM_PASS_THROUGH) {
+                                scrubState = SCRUB_NONE;
+                                handler.removeCallbacks(scrubArmRunnable);
+                                FeedThumbnailScrubPatch.cleanup();
+                            }
+                        }
+                        if (!longPressPending && scrubState == SCRUB_NONE) {
+                            resetGesture();
+                        }
                     }
                     return false;
+                }
+                case GESTURE_SCRUBBING -> {
+                    if (action == MotionEvent.ACTION_MOVE) {
+                        FeedThumbnailScrubPatch.updateScrubbing(event.getX(), event.getY());
+                    } else if (action == MotionEvent.ACTION_UP) {
+                        FeedThumbnailScrubPatch.finishScrubbing(event.getX(), event.getY());
+                        resetGesture();
+                    } else if (action == MotionEvent.ACTION_CANCEL) {
+                        resetGesture();
+                    }
+                    return true;
                 }
                 case GESTURE_CONSUMED -> {
                     if (gestureEnded) {
@@ -1200,35 +1307,60 @@ public final class FeedVideoActionsPatch {
     private static boolean onTouchDown(ComponentHost host, MotionEvent event) {
         resetGesture();
 
-        VideoCard card = cards.get(host);
-        if (card == null || card.getMenuButton() == null) {
-            // The host may show another video since its last layout.
-            card = updateCard(host);
-            if (card == null) {
-                return false;
+        VideoCard card = null;
+        if (CARD_ACTIONS_ENABLED) {
+            card = cards.get(host);
+            if (card == null || card.getMenuButton() == null) {
+                // The host may show another video since its last layout.
+                card = updateCard(host);
             }
         }
 
-        gestureHostRef = new WeakReference<>(host);
-        downX = event.getX();
-        downY = event.getY();
-        downRawX = event.getRawX();
-        downRawY = event.getRawY();
-        host.getLocationOnScreen(downLocation);
+        final float touchX = event.getX();
+        final float touchY = event.getY();
+        final float rawX = event.getRawX();
+        final float rawY = event.getRawY();
 
-        ThumbnailButtonContainer.ThumbnailButton button = card.buttons.hitButton(host, downX, downY);
-        if (button != null) {
-            gestureMode = GESTURE_BADGE;
-            gestureButton = button;
-            button.setPressed(true);
-            // Tapping and holding the button runs its other action.
-            handler.postDelayed(badgeLongPressRunnable, BADGE_LONG_PRESS_TIMEOUT_MS);
-            return true;
+        if (card != null) {
+            ThumbnailButtonContainer.ThumbnailButton button = card.buttons.hitButton(host, touchX, touchY);
+            if (button != null) {
+                gestureHostRef = new WeakReference<>(host);
+                downX = touchX;
+                downY = touchY;
+                downRawX = rawX;
+                downRawY = rawY;
+                host.getLocationOnScreen(downLocation);
+                gestureMode = GESTURE_BADGE;
+                gestureButton = button;
+                button.setPressed(true);
+                // Tapping and holding the button runs its other action.
+                handler.postDelayed(badgeLongPressRunnable, BADGE_LONG_PRESS_TIMEOUT_MS);
+                return true;
+            }
         }
 
-        if (LONG_PRESS_MENU) {
-            gestureMode = GESTURE_LONG_PRESS_PENDING;
+        final boolean trackLongPress = LONG_PRESS_MENU && card != null && card.getMenuButton() != null;
+        final boolean trackScrub = FeedThumbnailScrubPatch.ENABLED
+                && FeedThumbnailScrubPatch.prepareTouchDown(host, touchX, touchY, rawX);
+        if (!trackLongPress && !trackScrub) {
+            return false;
+        }
+
+        gestureHostRef = new WeakReference<>(host);
+        downX = touchX;
+        downY = touchY;
+        downRawX = rawX;
+        downRawY = rawY;
+        host.getLocationOnScreen(downLocation);
+        gestureMode = GESTURE_PENDING;
+
+        if (trackLongPress) {
+            longPressPending = true;
             handler.postDelayed(longPressRunnable, LONG_PRESS_TIMEOUT_MS);
+        }
+        if (trackScrub) {
+            scrubState = SCRUB_PENDING;
+            handler.postDelayed(scrubArmRunnable, FeedThumbnailStoryboard.HOLD_TO_ARM_DELAY_MS);
         }
         return false;
     }
@@ -1253,10 +1385,25 @@ public final class FeedVideoActionsPatch {
                 || Math.abs(currentLocation[1] - downLocation[1]) > tolerance;
     }
 
+    static void onScrubHostInvalidated() {
+        resetGesture();
+    }
+
     private static void resetGesture() {
         handler.removeCallbacks(longPressRunnable);
+        handler.removeCallbacks(scrubArmRunnable);
         handler.removeCallbacks(badgeLongPressRunnable);
+        ViewParent claimedParent = disallowInterceptParentRef.get();
+        if (claimedParent != null) {
+            claimedParent.requestDisallowInterceptTouchEvent(false);
+            disallowInterceptParentRef = new WeakReference<>(null);
+        }
+        if (FeedThumbnailScrubPatch.ENABLED) {
+            FeedThumbnailScrubPatch.cleanup();
+        }
         gestureMode = GESTURE_NONE;
+        longPressPending = false;
+        scrubState = SCRUB_NONE;
         if (gestureButton != null) {
             gestureButton.setPressed(false);
         }
@@ -1264,10 +1411,31 @@ public final class FeedVideoActionsPatch {
         gestureHostRef = new WeakReference<>(null);
     }
 
+    private static void onScrubArmTimeout() {
+        try {
+            ComponentHost host = gestureHostRef.get();
+            if (host == null || gestureMode != GESTURE_PENDING || scrubState != SCRUB_PENDING) {
+                return;
+            }
+            if (hasHostMoved(host) || !FeedThumbnailScrubPatch.canArmPreparedHost(host)) {
+                scrubState = SCRUB_NONE;
+                FeedThumbnailScrubPatch.cleanup();
+                if (!longPressPending) {
+                    resetGesture();
+                }
+                return;
+            }
+            scrubState = SCRUB_ARMED;
+        } catch (Exception ex) {
+            Logger.printException(() -> "onScrubArmTimeout failure", ex);
+            resetGesture();
+        }
+    }
+
     private static void onLongPressTimeout() {
         try {
             ComponentHost host = gestureHostRef.get();
-            if (host == null || gestureMode != GESTURE_LONG_PRESS_PENDING) {
+            if (host == null || gestureMode != GESTURE_PENDING || !longPressPending) {
                 return;
             }
             VideoCard card = cards.get(host);
@@ -1276,6 +1444,14 @@ public final class FeedVideoActionsPatch {
             if (menuButton == null || hasHostMoved(host)) {
                 resetGesture();
                 return;
+            }
+
+            // Disarm thumbnail scrub before consuming the gesture for the 3-dot menu.
+            longPressPending = false;
+            scrubState = SCRUB_NONE;
+            handler.removeCallbacks(scrubArmRunnable);
+            if (FeedThumbnailScrubPatch.ENABLED) {
+                FeedThumbnailScrubPatch.cleanup();
             }
 
             // The rest of the gesture is not given to the children,

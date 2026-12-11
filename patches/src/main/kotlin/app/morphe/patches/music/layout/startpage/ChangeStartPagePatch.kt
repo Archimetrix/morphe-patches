@@ -43,7 +43,7 @@ val changeStartPagePatch = patch(
     compatibleWith(COMPATIBILITY_YOUTUBE_MUSIC)
 
     execute {
-        PreferenceScreen.GENERAL.addPreferences(
+        PreferenceScreen.NAVIGATION.addPreferences(
             ListPreference(
                 key = "morphe_change_start_page",
                 tag = "app.morphe.extension.shared.settings.preference.SortedListPreference"
@@ -66,7 +66,7 @@ val changeStartPagePatch = patch(
                 addInstructions(
                     browseIdIndex + 1,
                     """
-                        invoke-static/range { v$browseIdRegister .. v$browseIdRegister }, $EXTENSION_CLASS->overrideBrowseId(Ljava/lang/String;)Ljava/lang/String;
+                        invoke-static { v$browseIdRegister }, $EXTENSION_CLASS->overrideBrowseId(Ljava/lang/String;)Ljava/lang/String;
                         move-result-object v$browseIdRegister
                     """
                 )
@@ -76,7 +76,7 @@ val changeStartPagePatch = patch(
                     addInstructions(
                         returnIndex,
                         """
-                            invoke-static/range { v$returnRegister .. v$returnRegister }, $EXTENSION_CLASS->overrideBrowseId(Ljava/lang/String;)Ljava/lang/String;
+                            invoke-static { v$returnRegister }, $EXTENSION_CLASS->overrideBrowseId(Ljava/lang/String;)Ljava/lang/String;
                             move-result-object v$returnRegister
                         """
                     )
@@ -105,7 +105,7 @@ val changeStartPagePatch = patch(
 
         MusicActivityOnCreateFingerprint.method.addInstruction(
             0,
-            "invoke-static/range { p0 .. p1 }, $EXTENSION_CLASS->overrideIntentActionOnCreate(Landroid/app/Activity;Landroid/os/Bundle;)V"
+            "invoke-static { p0, p1 }, $EXTENSION_CLASS->overrideIntentActionOnCreate(Landroid/app/Activity;Landroid/os/Bundle;)V"
         )
     }
 }

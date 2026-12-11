@@ -44,7 +44,7 @@ public final class ChannelWhitelistDialog {
 
             SheetBottomDialog.DraggableLinearLayout mainLayout =
                     SheetBottomDialog.createMainLayout(context, null);
-            mainLayout.setPadding(Dim.dp16, 0, Dim.dp16, Dim.dp16);
+            SheetBottomDialog.setContentPadding(mainLayout);
 
             TextView titleView = createLabel(context, type.getTitle(), 18, 1f, Dim.dp8, Dim.dp16);
             titleView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -58,7 +58,7 @@ public final class ChannelWhitelistDialog {
             buildContent(context, type, dynamicContainer);
 
             SheetBottomDialog.SlideDialog dialog =
-                    SheetBottomDialog.createSlideDialog(context, mainLayout, 300);
+                    SheetBottomDialog.createSlideDialog(context, mainLayout);
             dialog.show();
         } catch (Exception ex) {
             Logger.printException(() -> "show failure", ex);
@@ -80,7 +80,7 @@ public final class ChannelWhitelistDialog {
                     context,
                     currentChannelName.isEmpty() ? currentChannelId : currentChannelName,
                     isWhitelisted
-                            ? str("morphe_channel_whitelist_remove")
+                            ? str("morphe_settings_remove")
                             : str("morphe_channel_whitelist_add"),
                     !isWhitelisted,
                     () -> {
@@ -120,7 +120,7 @@ public final class ChannelWhitelistDialog {
             listContainer.addView(createChannelRow(
                     context,
                     channelName.isEmpty() ? channelId : channelName,
-                    str("morphe_channel_whitelist_remove"),
+                    str("morphe_settings_remove"),
                     false,
                     () -> {
                         ChannelWhitelist.removeChannel(type, channelId);
@@ -162,8 +162,9 @@ public final class ChannelWhitelistDialog {
         nameText.setSingleLine(true);
         row.addView(nameText);
 
-        Button button = CustomDialog.createButton(
-                context, null, buttonText, onButtonClick, isButtonPrimary, false);
+        Button button = isButtonPrimary
+                ? CustomDialog.createAccentButton(context, buttonText, onButtonClick)
+                : CustomDialog.createButton(context, buttonText, onButtonClick);
         LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, Dim.dp36);
         buttonParams.leftMargin = Dim.dp8;

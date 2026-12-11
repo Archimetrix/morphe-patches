@@ -11,6 +11,7 @@ import static app.morphe.extension.shared.StringRef.str;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.Application;
 import android.app.Dialog;
 import android.app.DialogFragment;
 import android.app.FragmentManager;
@@ -19,33 +20,50 @@ import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toolbar;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 
+import app.morphe.extension.reddit.settings.assistant.RedditSettingsAssistantHost;
 import app.morphe.extension.reddit.settings.preference.RedditPreferenceFragment;
 import app.morphe.extension.reddit.settings.preference.RedditSettingsStyle;
+import app.morphe.extension.reddit.settings.search.RedditSearchViewController;
 import app.morphe.extension.reddit.ui.MorpheSettingsIconVectorDrawable;
 import app.morphe.extension.shared.Logger;
+import app.morphe.extension.shared.ResourceType;
 import app.morphe.extension.shared.ResourceUtils;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.patches.SettingsAssistantPatch;
+import app.morphe.extension.shared.patches.SettingsNamePatch;
 import app.morphe.extension.shared.settings.preference.AbstractPreferenceFragment;
-import app.morphe.extension.shared.theme.ThemeUtils;
+import app.morphe.extension.shared.settings.search.AiSearchBorderDrawable;
+import app.morphe.extension.shared.settings.search.AiSearchIconDrawable;
+import app.morphe.extension.shared.settings.search.BaseSearchViewController;
 import app.morphe.extension.shared.ui.Dim;
+import app.morphe.extension.shared.ui.LanguageDirection;
 import kotlin.jvm.functions.Function0;
+import kotlin.jvm.functions.Function1;
 import kotlin.jvm.functions.Function2;
 
 @SuppressWarnings({"deprecation", "unused"})
@@ -64,6 +82,7 @@ public class RedditActivityHook {
     private static final String MORPHE_SETTING_ROW_KEY = "key_pref_morphe";
     private static final String MORPHE_SETTINGS_DIALOG_TAG = "morphe_settings";
     private static final String MORPHE_SETTINGS_ICON_DRAWABLE = "morphe_settings_icon_reddit";
+    private static final String ARG_OPEN_SEARCH = "open_search";
 
     /**
      * Draws the Morphe icon in the leading icon slot of the Compose settings row.
@@ -95,7 +114,8 @@ public class RedditActivityHook {
      * Injection point.
      */
     public static String getSettingLabel() {
-        return MORPHE_LABEL;
+        String customName = SettingsNamePatch.getCustomSettingsName();
+        return customName != null ? customName : MORPHE_LABEL;
     }
 
     /**
@@ -172,6 +192,7 @@ public class RedditActivityHook {
         linearLayout.setTransitionGroup(true);
         linearLayout.addView(fragment);
         linearLayout.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        LanguageDirection.apply(linearLayout);
         activity.setContentView(linearLayout);
 
         activity.getFragmentManager()
@@ -269,11 +290,7 @@ public class RedditActivityHook {
         return new Function0<>() {
             @Override
             public Object invoke() {
-                Activity activity = rowActivity;
-                if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
-                    activity = Utils.getActivity();
-                }
-                showSettingsDialog(activity);
+                showSettingsDialog(activityOrFront(rowActivity));
                 return null;
             }
         };
@@ -299,7 +316,11 @@ public class RedditActivityHook {
         return null;
     }
 
-    private static Activity unwrapActivity(Object object) {
+    /**
+     * @return The activity a Context wraps, or null if the object is not a Context of an activity.
+     */
+    @Nullable
+    public static Activity unwrapActivity(@Nullable Object object) {
         Object context = object;
         while (context instanceof ContextWrapper) {
             if (context instanceof Activity) {
@@ -313,10 +334,92 @@ public class RedditActivityHook {
     }
 
     /**
+     * Activity that was resumed last.
+     */
+    private static WeakReference<Activity> frontActivityRef = new WeakReference<>(null);
+    private static boolean isTrackingActivities;
+
+    private static final class FrontActivityTracker implements Application.ActivityLifecycleCallbacks {
+        @Override
+        public void onActivityResumed(@NonNull Activity activity) {
+            frontActivityRef = new WeakReference<>(activity);
+        }
+
+        @Override
+        public void onActivityCreated(@NonNull Activity activity, @Nullable Bundle state) {
+        }
+
+        @Override
+        public void onActivityStarted(@NonNull Activity activity) {
+        }
+
+        @Override
+        public void onActivityPaused(@NonNull Activity activity) {
+        }
+
+        @Override
+        public void onActivityStopped(@NonNull Activity activity) {
+        }
+
+        @Override
+        public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle state) {
+        }
+
+        @Override
+        public void onActivityDestroyed(@NonNull Activity activity) {
+        }
+    }
+
+    /**
+     * Injection point.
+     */
+    public static void onMainActivityCreated(Activity activity) {
+        try {
+            frontActivityRef = new WeakReference<>(activity);
+            if (!isTrackingActivities) {
+                isTrackingActivities = true;
+                activity.getApplication().registerActivityLifecycleCallbacks(new FrontActivityTracker());
+            }
+        } catch (Exception ex) {
+            Logger.printException(() -> "onMainActivityCreated failure", ex);
+        }
+    }
+
+    private static boolean isUsable(@Nullable Activity activity) {
+        return activity != null && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    /**
+     * @return The activity that was resumed last, or the last created activity if it is gone.
+     *         The last created activity can be destroyed, such as after backing out of a link
+     *         that was opened in a second MainActivity.
+     */
+    @Nullable
+    public static Activity getFrontActivity() {
+        Activity front = frontActivityRef.get();
+        return isUsable(front) ? front : Utils.getActivity();
+    }
+
+    /**
+     * @return The given activity, or the front activity if the given one is null or gone.
+     */
+    @Nullable
+    private static Activity activityOrFront(@Nullable Activity activity) {
+        return isUsable(activity) ? activity : getFrontActivity();
+    }
+
+    /**
      * Opens the Morphe settings from app code that has no activity.
      */
     public static void openSettings() {
-        Activity activity = Utils.getActivity();
+        openSettings(null);
+    }
+
+    /**
+     * Opens the Morphe settings on the given activity, or on the front activity if it is gone.
+     */
+    public static void openSettings(@Nullable Activity preferred) {
+        Activity activity = activityOrFront(preferred);
         if (RedditSettingsStyle.isModernStyle()) {
             showSettingsDialog(activity);
         } else if (activity != null) { // 2026.24.0 and older.
@@ -325,9 +428,36 @@ public class RedditActivityHook {
     }
 
     /**
+     * Injection point.
+     * 2026.46.0+
+     *
+     * @param original The original header composable of Reddit's Compose settings list, or null.
+     * @return A header composable that renders the original header (if any) and the Morphe search bar.
+     */
+    @SuppressWarnings("unchecked")
+    public static Function2<Object, Object, Object> getSettingsHeader(@Nullable Function2<?, ?, ?> original) {
+        if (original instanceof SettingsSearchHeaderComposable) {
+            return (Function2<Object, Object, Object>) original;
+        }
+        if (original == null) {
+            return SettingsSearchHeaderComposable.EMPTY;
+        }
+        return new SettingsSearchHeaderComposable((Function2<Object, Object, Object>) original);
+    }
+
+    /**
      * Shows the Morphe settings on top of the current screen.
      */
-    public static void showSettingsDialog(Activity activity) {
+    public static void showSettingsDialog(@Nullable Activity activity) {
+        showSettingsDialog(activity, false);
+    }
+
+    /**
+     * Shows the Morphe settings on top of the current screen.
+     *
+     * @param openSearch If the search opens with the settings.
+     */
+    public static void showSettingsDialog(@Nullable Activity activity, boolean openSearch) {
         try {
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
                 Logger.printDebug(() -> "No activity to show the settings");
@@ -344,7 +474,13 @@ public class RedditActivityHook {
                 return;
             }
 
-            new MorpheSettingsDialog().show(fragmentManager, MORPHE_SETTINGS_DIALOG_TAG);
+            MorpheSettingsDialog dialog = new MorpheSettingsDialog();
+            if (openSearch) {
+                Bundle args = new Bundle();
+                args.putBoolean(ARG_OPEN_SEARCH, true);
+                dialog.setArguments(args);
+            }
+            dialog.show(fragmentManager, MORPHE_SETTINGS_DIALOG_TAG);
         } catch (Exception ex) {
             Logger.printException(() -> "showSettingsDialog failure", ex);
         }
@@ -375,6 +511,168 @@ public class RedditActivityHook {
         // Replaced during patching.
     }
 
+    /**
+     * Placeholder that is replaced during patching with a call to Compose AndroidView.
+     * Not private, so the nested class calls it directly and not through a synthetic accessor.
+     * 2026.46.0+
+     *
+     * @param composer Compose composer.
+     * @param factory  View factory Function1<Context, View>.
+     */
+    static void drawSearchBar(Object composer, Object factory) {
+        // Replaced during patching.
+    }
+
+    /**
+     * Header of the Reddit settings list: the original header, if any, and the Morphe search bar.
+     * Equal headers let Compose skip redrawing the list.
+     * 2026.46.0+
+     */
+    static final class SettingsSearchHeaderComposable implements Function2<Object, Object, Object> {
+        static final SettingsSearchHeaderComposable EMPTY = new SettingsSearchHeaderComposable(null);
+
+        // Must use anonymous declaration so the extension shrinker keeps invoke().
+        // noinspection Convert2Lambda
+        private static final Function1<Object, Object> SEARCH_BAR_FACTORY = new Function1<>() {
+            @Override
+            public Object invoke(Object context) {
+                try {
+                    return createSearchBarView((Context) context);
+                } catch (Exception ex) {
+                    Logger.printException(() -> "createSearchBarView failure", ex);
+                    return new View((Context) context);
+                }
+            }
+        };
+
+        @Nullable
+        private final Function2<Object, Object, Object> original;
+
+        SettingsSearchHeaderComposable(@Nullable Function2<Object, Object, Object> original) {
+            this.original = original;
+        }
+
+        @Override
+        public Object invoke(Object composer, Object changed) {
+            try {
+                if (original != null) {
+                    original.invoke(composer, changed);
+                }
+                drawSearchBar(composer, SEARCH_BAR_FACTORY);
+            } catch (Exception ex) {
+                Logger.printException(() -> "SettingsSearchHeaderComposable failure", ex);
+            }
+            return null;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            if (this == other) return true;
+            if (!(other instanceof SettingsSearchHeaderComposable that)) return false;
+            return Objects.equals(original, that.original);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(original);
+        }
+    }
+
+    /**
+     * Number of search bars of the Reddit settings that are on screen.
+     */
+    private static int settingsSearchBarsShown;
+
+    /**
+     * @return If the search bar of the Reddit settings is on screen. The Morphe settings opened
+     *         from there then do not animate again.
+     */
+    public static boolean isSettingsSearchBarShown() {
+        return settingsSearchBarsShown > 0;
+    }
+
+    private static View createSearchBarView(Context context) {
+        Activity activity = activityOrFront(unwrapActivity(context));
+        updateDarkModeStatus(activity);
+        if (RedditSettingsStyle.isModernStyle()) {
+            RedditSettingsStyle.loadThemeColors(activity);
+        }
+
+        FrameLayout container = new FrameLayout(context);
+        container.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        LinearLayout pill = new LinearLayout(context);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPaddingRelative(Dim.dp16, 0, Dim.dp16, 0);
+        GradientDrawable background = new GradientDrawable();
+        background.setCornerRadius(Dim.dp24);
+        background.setColor(RedditSearchViewController.getRedditSearchFieldColor());
+        final boolean aiSearchOn = SettingsAssistantPatch.isPatchIncluded()
+                && RedditSettingsAssistantHost.isAiSearchOn();
+        AiSearchBorderDrawable border = aiSearchOn ? new AiSearchBorderDrawable(background) : null;
+        pill.setBackground(border != null ? border : background);
+        pill.setContentDescription(str("morphe_settings_search_idle_description"));
+        pill.setClickable(true);
+        pill.setFocusable(true);
+        LanguageDirection.apply(pill);
+        pill.setOnClickListener(v ->
+                showSettingsDialog(activityOrFront(unwrapActivity(v.getContext())), true));
+        pill.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            private boolean spun;
+
+            @Override
+            public void onViewAttachedToWindow(View view) {
+                settingsSearchBarsShown++;
+                // Spin once per search bar, like the search bar of the Morphe settings.
+                if (border != null && !spun && !RedditSettingsAssistantHost.isGuideDismissed()) {
+                    spun = true;
+                    border.startSpin();
+                }
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View view) {
+                settingsSearchBarsShown--;
+                if (border != null) {
+                    border.cancelAnimation();
+                }
+            }
+        });
+
+        ImageView searchIcon = new ImageView(context);
+        Drawable iconDrawable = BaseSearchViewController.getSearchIconDrawable();
+        iconDrawable.setTint(RedditSettingsStyle.getTextColor());
+        searchIcon.setImageDrawable(aiSearchOn ? new AiSearchIconDrawable(iconDrawable) : iconDrawable);
+        searchIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(Dim.dp20, Dim.dp20);
+        iconParams.setMarginEnd(Dim.dp12);
+        pill.addView(searchIcon, iconParams);
+
+        TextView hint = new TextView(context);
+        hint.setText(BaseSearchViewController.getSearchHint());
+        hint.setTextColor(RedditSettingsStyle.secondaryColor());
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        hint.setSingleLine(true);
+        hint.setEllipsize(TextUtils.TruncateAt.END);
+        pill.addView(hint, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Dim.dp48
+        );
+        pillParams.setMargins(Dim.dp16, Dim.dp8, Dim.dp16, Dim.dp8);
+        container.addView(pill, pillParams);
+
+        return container;
+    }
+
     static final class MorpheIconComposable implements Function2<Object, Object, Object> {
         private int iconResourceId = -1;
 
@@ -391,6 +689,20 @@ public class RedditActivityHook {
     }
 
     public static class MorpheSettingsDialog extends DialogFragment {
+        private static final int LAYOUT_MORPHE_SETTINGS_SEARCH_BAR = ResourceUtils.getIdentifierOrThrow(
+                ResourceType.LAYOUT, "morphe_settings_search_bar");
+
+        private static WeakReference<RedditSearchViewController> currentSearchViewController =
+                new WeakReference<>(null);
+
+        @Nullable
+        public static RedditSearchViewController getCurrentSearchViewController() {
+            return currentSearchViewController.get();
+        }
+
+        @Nullable
+        private RedditSearchViewController searchViewController;
+
         @Override
         public void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
@@ -411,6 +723,9 @@ public class RedditActivityHook {
                 @Override
                 @SuppressLint("GestureBackNavigation")
                 public void onBackPressed() {
+                    if (searchViewController != null && searchViewController.handleBackPress()) {
+                        return;
+                    }
                     closeSettings();
                 }
             };
@@ -428,32 +743,11 @@ public class RedditActivityHook {
         @Override
         public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
             Activity activity = getActivity();
-            final boolean modernStyle = RedditSettingsStyle.isModernStyle();
-            // Icons use the text color of the rows, the title is white or black like the app titles.
-            final int appForegroundColor = modernStyle
-                    ? RedditSettingsStyle.getTextColor()
-                    : ThemeUtils.getAppForegroundColor();
-            final int titleColor = modernStyle
-                    ? RedditSettingsStyle.getTitleColor()
-                    : appForegroundColor;
-            final int appBackgroundColor = modernStyle
-                    ? RedditSettingsStyle.getBackgroundColor()
-                    : ThemeUtils.getAppBackgroundColor();
+            final int appBackgroundColor = RedditSettingsStyle.getSettingsBackgroundColor();
 
             // Ensure the dialog window fills the screen and shows the status bar.
-            Dialog dialog = getDialog();
-            if (dialog != null) {
-                Window window = dialog.getWindow();
-                if (window != null) {
-                    window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-                    window.setStatusBarColor(appBackgroundColor);
-                    window.setNavigationBarColor(appBackgroundColor);
-                    // Dark system bar icons only on a light background.
-                    window.getDecorView().setSystemUiVisibility(Utils.isDarkModeEnabled()
-                            ? 0
-                            : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-                }
-            }
+            Window window = Objects.requireNonNull(getDialog().getWindow());
+            RedditSettingsStyle.styleWindow(window);
 
             LinearLayout linearLayout = new LinearLayout(activity);
             linearLayout.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
@@ -461,53 +755,64 @@ public class RedditActivityHook {
             linearLayout.setBackgroundColor(appBackgroundColor);
             linearLayout.setFitsSystemWindows(true);
 
-            final int actionBarSize;
-            TypedValue tv = new TypedValue();
-            if (activity.getTheme().resolveAttribute(android.R.attr.actionBarSize, tv, true)) {
-                actionBarSize = TypedValue.complexToDimensionPixelSize(tv.data, getResources().getDisplayMetrics());
-            } else {
-                actionBarSize = (int) (56 * getResources().getDisplayMetrics().density);
-            }
+            final int actionBarSize = RedditSettingsStyle.getActionBarSize(activity);
 
-            Toolbar toolbar = new Toolbar(activity);
-            toolbar.setLayoutParams(new LinearLayout.LayoutParams(-1, actionBarSize));
-            toolbar.setBackgroundColor(appBackgroundColor);
-            toolbar.setTitle(MORPHE_LABEL);
-            toolbar.setTitleTextColor(titleColor);
-            boolean isDark = Utils.isDarkModeEnabled();
-            toolbar.setElevation(modernStyle ? (isDark ? Dim.dp1 : Dim.dp6) : Dim.dp2);
-            if (modernStyle && !isDark) {
-                toolbar.setTranslationZ(Dim.dp2);
-            }
+            // Holds the toolbar and the search bar that is shown over it.
+            FrameLayout toolbarParent = new FrameLayout(activity);
+            toolbarParent.setLayoutParams(new LinearLayout.LayoutParams(-1, actionBarSize));
+            toolbarParent.setBackgroundColor(appBackgroundColor);
+            RedditSettingsStyle.applyToolbarElevation(toolbarParent);
 
-            toolbar.post(() -> {
-                TextView titleTextView = Utils.getChildView(toolbar, false,
-                        view -> view instanceof TextView);
-                if (titleTextView != null) {
-                    if (modernStyle) {
-                        RedditSettingsStyle.styleToolbarTitle(titleTextView);
-                    } else {
-                        titleTextView.setTextSize(18);
-                    }
-                }
-            });
+            Toolbar toolbar = RedditSettingsStyle.createToolbar(activity, getSettingLabel(), this::closeSettings);
+            toolbarParent.addView(toolbar);
 
-            Drawable backIcon = Objects.requireNonNull(ResourceUtils.getDrawable("icon_arrow_back"));
-            backIcon.setTint(appForegroundColor);
-            toolbar.setNavigationIcon(backIcon);
-            toolbar.setNavigationOnClickListener(v -> closeSettings());
-            linearLayout.addView(toolbar);
+            FrameLayout searchContainer = (FrameLayout) inflater.inflate(
+                    LAYOUT_MORPHE_SETTINGS_SEARCH_BAR, toolbarParent, false);
+            toolbarParent.addView(searchContainer);
+            linearLayout.addView(toolbarParent);
 
             final int fragmentId = View.generateViewId();
             FrameLayout fragmentContainer = new FrameLayout(activity);
             fragmentContainer.setId(fragmentId);
             linearLayout.addView(fragmentContainer, new LinearLayout.LayoutParams(-1, -1));
 
+            RedditPreferenceFragment fragment = new RedditPreferenceFragment();
             getChildFragmentManager().beginTransaction()
-                    .replace(fragmentId, new RedditPreferenceFragment())
+                    .replace(fragmentId, fragment)
                     .commit();
 
+            searchViewController = new RedditSearchViewController(activity, window, toolbar,
+                    searchContainer, fragmentContainer, fragment, this::closeSettings);
+            currentSearchViewController = new WeakReference<>(searchViewController);
+            fragment.setSearchViewController(searchViewController);
+            if (SettingsAssistantPatch.isPatchIncluded()) {
+                RedditSettingsAssistantHost.attach(searchViewController);
+            }
+
+            Bundle args = getArguments();
+            if (savedInstanceState == null && args != null && args.getBoolean(ARG_OPEN_SEARCH)) {
+                args.remove(ARG_OPEN_SEARCH);
+                searchContainer.post(searchViewController::openSearch);
+            }
+
             return linearLayout;
+        }
+
+        @Override
+        public void onDestroyView() {
+            if (currentSearchViewController.get() == searchViewController) {
+                currentSearchViewController.clear();
+            }
+            if (SettingsAssistantPatch.isPatchIncluded()) {
+                RedditSettingsAssistantHost.closeAssistant();
+            }
+            if (searchViewController != null) {
+                if (searchViewController.isSearchActive()) {
+                    searchViewController.closeSearch();
+                }
+                searchViewController = null;
+            }
+            super.onDestroyView();
         }
     }
 }

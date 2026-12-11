@@ -31,7 +31,7 @@ private const val EXTENSION_CLASS =
     "Lapp/morphe/extension/music/patches/RememberVideoQualityPatch;"
 private const val EXTENSION_VIDEO_QUALITY_INTERFACE =
     $$"Lapp/morphe/extension/music/patches/RememberVideoQualityPatch$VideoQualityInterface;"
-private const val EXTENSION_VIDEO_QUALITY_MENU_INTERFACE =
+internal const val EXTENSION_VIDEO_QUALITY_MENU_INTERFACE =
     $$"Lapp/morphe/extension/music/patches/RememberVideoQualityPatch$VideoQualityMenuInterface;"
 
 /**
@@ -49,15 +49,15 @@ val rememberVideoQualityPatch = patch(
         settingsPatch,
         musicVideoInformationPatch,
         prioritizeVideoQualityPatch,
+        modernVideoQualityMenuPatch,
     )
 
     compatibleWith(COMPATIBILITY_YOUTUBE_MUSIC)
 
     execute {
-        PreferenceScreen.VIDEO.addPreferences(
+        PreferenceScreen.VIDEO_QUALITY.addPreferences(
             // Keep the preferences organized together.
             PreferenceCategory(
-                key = "morphe_01_video_key", // Dummy key to force the quality preferences first.
                 titleKey = null,
                 sorting = Sorting.UNSORTED,
                 tag = "app.morphe.extension.shared.settings.preference.NoTitlePreferenceCategory",
@@ -106,10 +106,16 @@ val rememberVideoQualityPatch = patch(
             addPatchInterface(
                 EXTENSION_VIDEO_QUALITY_INTERFACE,
                 "patch_getResolution",
-                """
-                    iget v0, p0, $resolutionField
-                    return v0
-                """
+                resolutionField
+            )
+
+            // Only one string field, the name of the quality, such as "Auto" or "1080p".
+            addPatchInterface(
+                EXTENSION_VIDEO_QUALITY_INTERFACE,
+                "patch_getQualityName",
+                fields.single { field ->
+                    field.type == "Ljava/lang/String;"
+                }
             )
         }
 
@@ -133,6 +139,18 @@ val rememberVideoQualityPatch = patch(
                     return-void
                 """
             )
+
+            // The qualities and the selected quality, which the old list of the qualities shows.
+            addPatchInterface(
+                EXTENSION_VIDEO_QUALITY_MENU_INTERFACE,
+                "patch_getQualities",
+                setQualitiesFingerprint.instructionMatches[0].fieldReference
+            )
+            addPatchInterface(
+                EXTENSION_VIDEO_QUALITY_MENU_INTERFACE,
+                "patch_getQualityIndex",
+                setQualitiesFingerprint.instructionMatches[1].fieldReference
+            )
         }
 
         // Set the default quality when the qualities of a new video are set in the quality menu.
@@ -152,7 +170,7 @@ val rememberVideoQualityPatch = patch(
 
                 addInstruction(
                     resolutionMatch.index + 1,
-                    "invoke-static/range { v$resolutionRegister .. v$resolutionRegister }, " +
+                    "invoke-static { v$resolutionRegister }, " +
                             "$EXTENSION_CLASS->userChangedQuality(I)V"
                 )
             }

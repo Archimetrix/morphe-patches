@@ -18,6 +18,8 @@ import android.view.WindowManager;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import app.morphe.extension.music.patches.lyrics.derive.LyricsAiEndpointConfig;
+import app.morphe.extension.music.patches.lyrics.derive.LyricsAiEndpointConfig.Feature;
 import app.morphe.extension.music.patches.lyrics.derive.OpenAIClient;
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
@@ -54,6 +56,9 @@ public class LyricsAiPromptPreference extends BooleanSettingPreference {
         if (key.equals("morphe_music_lyrics_use_ai_section")) {
             return Settings.LYRICS_USE_AI_SECTION;
         }
+        if (key.equals("morphe_music_lyrics_share_use_ai")) {
+            return Settings.LYRICS_SHARE_USE_AI;
+        }
         return null;
     }
 
@@ -62,6 +67,9 @@ public class LyricsAiPromptPreference extends BooleanSettingPreference {
         if (key == null) return null;
         if (key.equals("morphe_music_lyrics_use_ai_section")) {
             return Settings.LYRICS_AI_SECTION_PROMPT;
+        }
+        if (key.equals("morphe_music_lyrics_share_use_ai")) {
+            return Settings.LYRICS_AI_STORY_PROMPT;
         }
         return null;
     }
@@ -105,8 +113,23 @@ public class LyricsAiPromptPreference extends BooleanSettingPreference {
             return;
         }
 
-        Dialog dialog = LyricsProviderConfigDialog.compatibleDialog(activity, promptSetting, null,
-                () -> enableAfterValidation(switchSetting), null);
+        Dialog dialog;
+        final boolean share = "morphe_music_lyrics_share_use_ai".equals(getKey());
+        final Feature feature = share ? Feature.SHARE : Feature.SECTION;
+        if (share) {
+            // Share-card AI has two prompts (story summary + keyword elements) but keeps its own
+            // endpoint slot; the other parameters fall back to the shared settings.
+            dialog = LyricsProviderConfigDialog.compatibleDialog(activity, feature,
+                    Settings.LYRICS_AI_STORY_PROMPT,
+                    Settings.LYRICS_AI_KEYWORD_PROMPT,
+                    "morphe_music_lyrics_ai_config_story_prompt_label",
+                    "morphe_music_lyrics_ai_config_keyword_prompt_label",
+                    () -> enableAfterValidation(feature, switchSetting), null);
+        } else {
+            dialog = LyricsProviderConfigDialog.compatibleDialog(activity, feature,
+                    promptSetting, null,
+                    () -> enableAfterValidation(feature, switchSetting), null);
+        }
         dialog.setOnDismissListener(d -> {
             dialogShowing = false;
             setCheckedSilently(switchSetting.get());
@@ -125,13 +148,11 @@ public class LyricsAiPromptPreference extends BooleanSettingPreference {
      * all, and it fails silently at playback time when nothing says why. Refusing here
      * turns that into something the user can act on.
      */
-    private void enableAfterValidation(BooleanSetting switchSetting) {
+    private void enableAfterValidation(Feature feature, BooleanSetting switchSetting) {
         Utils.showToastShort(str("morphe_music_lyrics_ai_config_status_validating"));
         VALIDATION.execute(() -> {
             final boolean valid = OpenAIClient.validateConfig(
-                    Settings.LYRICS_AI_BASE_URL.get(),
-                    Settings.LYRICS_AI_API_TOKEN.get(),
-                    Settings.LYRICS_AI_MODEL.get());
+                    LyricsAiEndpointConfig.effective(feature));
             Utils.runOnMainThread(() -> {
                 if (!valid) {
                     setCheckedSilently(switchSetting.get());

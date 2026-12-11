@@ -13,12 +13,9 @@ import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.text.InputType;
-import android.util.Pair;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.ViewGroup;
-import android.view.Window;
-import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 
@@ -99,14 +96,13 @@ public final class VideoEffectEditor {
     /**
      * @param originalName The name of the effect that is changed, or null for a new effect.
      */
-    @SuppressWarnings("deprecation")
     private static void showEditDialog(Context context, @Nullable String originalName,
                                        String name, String code, Runnable onClosed) {
         try {
             EditText nameText = CustomDialog.createEditText(context);
             nameText.setSingleLine(true);
             nameText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-            nameText.setHint(str("morphe_video_effects_custom_name_hint"));
+            nameText.setHint(str("morphe_name"));
             nameText.setText(name);
 
             EditText codeText = new EditText(context);
@@ -118,41 +114,28 @@ public final class VideoEffectEditor {
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             codeText.setText(code);
 
-            Pair<Dialog, LinearLayout> dialogPair = CustomDialog.create(
-                    context,
-                    str(originalName == null
-                            ? "morphe_video_effects_custom_add_title"
-                            : "morphe_video_effects_custom_edit_title"),
-                    null,
-                    codeText,
-                    str("morphe_settings_save"),
-                    () -> saveEffect(context, originalName, nameText.getText().toString(),
-                            codeText.getText().toString(), false, onClosed),
-                    onClosed,
-                    str("morphe_video_effects_custom_copy_code"),
-                    () -> Utils.setClipboard(codeText.getText().toString()),
-                    false
-            );
-            Dialog dialog = dialogPair.first;
-            // A tap next to the dialog would lose the code.
-            dialog.setCanceledOnTouchOutside(false);
-
             LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             nameParams.setMargins(0, 0, 0, Dim.dp8);
-            // After the title.
-            dialogPair.second.addView(nameText, 1, nameParams);
 
-            dialog.show();
+            CustomDialog customDialog = new CustomDialog.Builder(context)
+                    .setTitle(str(originalName == null
+                            ? "morphe_video_effects_custom_add_title"
+                            : "morphe_video_effects_custom_edit_title"))
+                    .addContent(nameText, nameParams)
+                    .setEditText(codeText)
+                    .setOkButton(str("morphe_settings_save"),
+                            () -> saveEffect(context, originalName, nameText.getText().toString(),
+                                    codeText.getText().toString(), false, onClosed))
+                    .setCancelButton(onClosed)
+                    .setNeutralButton(str("morphe_copy_code"), () -> Utils.setClipboard(codeText.getText().toString()))
+                    .keepOpenOnNeutralClick()
+                    .build();
+            Dialog dialog = customDialog.getDialog();
+            // A tap next to the dialog would lose the code.
+            dialog.setCanceledOnTouchOutside(false);
 
-            Window window = dialog.getWindow();
-            if (window != null) {
-                WindowManager.LayoutParams params = window.getAttributes();
-                params.height = WindowManager.LayoutParams.MATCH_PARENT;
-                window.setAttributes(params);
-                // Keep the buttons above the keyboard.
-                window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            }
+            customDialog.showFullHeight(false);
         } catch (Exception ex) {
             Logger.printException(() -> "showEditDialog failure", ex);
         }
@@ -229,19 +212,17 @@ public final class VideoEffectEditor {
      */
     private static void showError(Context context, @Nullable String originalName, String name,
                                   String code, String message, @Nullable String error, Runnable onClosed) {
-        Dialog dialog = CustomDialog.create(
-                context,
-                str("morphe_video_effects_custom_error_title"),
-                message,
-                null,
-                str("morphe_video_effects_custom_save_anyway"),
-                () -> saveEffect(context, originalName, name, code, true, onClosed),
+        Dialog dialog = new CustomDialog.Builder(context)
+                .setTitle(str("morphe_video_effects_custom_error_title"))
+                .setMessage(message)
+                .setOkButton(str("morphe_video_effects_custom_save_anyway"),
+                        () -> saveEffect(context, originalName, name, code, true, onClosed))
                 // Back to the code.
-                () -> showEditDialog(context, originalName, name, code, onClosed),
-                error == null ? null : str("morphe_video_effects_custom_copy_error"),
-                error == null ? null : () -> Utils.setClipboard(error),
-                false
-        ).first;
+                .setCancelButton(() -> showEditDialog(context, originalName, name, code, onClosed))
+                .setNeutralButton(error == null ? null : str("morphe_video_effects_custom_copy_error"),
+                        error == null ? null : () -> Utils.setClipboard(error))
+                .keepOpenOnNeutralClick()
+                .build().getDialog();
         dialog.setCancelable(false);
         dialog.show();
     }

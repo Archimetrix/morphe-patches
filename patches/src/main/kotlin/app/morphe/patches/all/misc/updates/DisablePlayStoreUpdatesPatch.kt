@@ -34,13 +34,11 @@ import app.morphe.patcher.fieldAccess
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceXml
-import app.morphe.patcher.util.getFreeRegisterProvider
 import app.morphe.patcher.util.matchAllMethodIndicesForEach
 import app.morphe.patcher.util.returnEarly
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
-import java.util.logging.Logger
 
 private const val EXTENSION_CLASS = "Lapp/morphe/extension/all/versioncode/DisablePlayStoreUpdatesPatch;"
 
@@ -79,8 +77,6 @@ internal val disablePlayStoreUpdatesPatch = patch(
             name = "originalVersionCode"
         ).method.returnEarly(originalVersionCode)
 
-        val logger by lazy { Logger.getLogger(this::class.java.name) }
-
         // The extension class must read the real version code, otherwise the hooks call themselves.
         // R8 can move the reads into synthetic classes (such as
         // DisablePlayStoreUpdatesPatch$$ExternalSyntheticApiModelOutline0), so exclude those too.
@@ -102,39 +98,14 @@ internal val disablePlayStoreUpdatesPatch = patch(
             val packageInfoRegister = instruction.registerB
             val moveResultIndex = index + 1
 
-            if (moveResultRegister >= 16) {
-                val provider = getFreeRegisterProvider(
-                    moveResultIndex,
-                    moveResultRegister,
-                    packageInfoRegister
-                )
-                if (!provider.hasFreeRegisters()) {
-                    logger.warning("Method does not have enough free registers, version code may not be overridden for: $this")
-                    return@matchAllMethodIndicesForEach
-                }
-                val free = provider.getFreeRegister()
-                if (free >= 16) {
-                    logger.warning("No 4-bit register available, version code may not be overridden for: $this")
-                    return@matchAllMethodIndicesForEach
-                }
-
-                addInstruction(
-                    moveResultIndex,
-                    """
-                        move-result v$free
-                        move/from16 v$moveResultRegister, v$free
-                    """
-                )
-            } else {
-                addInstruction(
-                    moveResultIndex,
-                    "move-result v$moveResultRegister"
-                )
-            }
+            addInstruction(
+                moveResultIndex,
+                "move-result v$moveResultRegister"
+            )
 
             replaceInstruction(
                 index,
-                "invoke-static/range { v$packageInfoRegister .. v$packageInfoRegister }, " +
+                "invoke-static { v$packageInfoRegister }, " +
                         "$EXTENSION_CLASS->getVersionCode(Landroid/content/pm/PackageInfo;)I"
             )
         }
@@ -159,7 +130,7 @@ internal val disablePlayStoreUpdatesPatch = patch(
 
             replaceInstruction(
                 index,
-                "invoke-static/range { v$register .. v$register }, " +
+                "invoke-static { v$register }, " +
                         "$EXTENSION_CLASS->getVersionCodeLong(Landroid/content/pm/PackageInfo;)J"
             )
         }

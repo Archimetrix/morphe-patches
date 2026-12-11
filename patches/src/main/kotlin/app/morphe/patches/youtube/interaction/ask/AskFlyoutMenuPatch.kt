@@ -13,7 +13,6 @@ import app.morphe.patcher.Match
 import app.morphe.patcher.checkCast
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.fieldAccess
 import app.morphe.patcher.methodCall
@@ -39,7 +38,6 @@ import app.morphe.patches.youtube.misc.settings.PreferenceScreen
 import app.morphe.patches.youtube.misc.settings.settingsPatch
 import app.morphe.patches.youtube.shared.Constants.COMPATIBILITY_YOUTUBE
 import app.morphe.util.findInstructionIndicesReversedOrThrow
-import app.morphe.util.findMutableMethodOf
 import app.morphe.util.indexOfFirstInstructionOrThrow
 import app.morphe.util.indexOfFirstInstructionReversedOrThrow
 import app.morphe.util.setExtensionIsPatchIncluded
@@ -101,7 +99,7 @@ val askFlyoutMenuPatch = patch(
             )
         }
 
-        PreferenceScreen.FEED.addPreferences(
+        PreferenceScreen.FEED_VIDEO_MENU.addPreferences(
             SwitchPreference("morphe_ask_summarize_flyout_menu", summary = true)
         )
 
@@ -163,7 +161,7 @@ val askFlyoutMenuPatch = patch(
         // The extension keeps it to build the Ask panel of other videos.
         RegisterEngagementPanelFingerprint.method.addInstruction(
             0,
-            "invoke-static/range { p1 .. p1 }, $EXTENSION_CLASS->onEngagementPanelRegistered($MESSAGE_ACCESS_INTERFACE)V"
+            "invoke-static { p1 }, $EXTENSION_CLASS->onEngagementPanelRegistered($MESSAGE_ACCESS_INTERFACE)V"
         )
 
         // When the summarize suggestion is not selected, the welcome request of the Ask panel is replaced
@@ -171,7 +169,7 @@ val askFlyoutMenuPatch = patch(
         // of another video.
         val continuationField = GetPanelRequestDescriptionFingerprint.instructionMatches[3].getFieldReference()
         val formDataField = GetPanelRequestDescriptionFingerprint.instructionMatches[4].getFieldReference()
-        GetPanelRequestBuilderFingerprint.method.addInstructionsWithLabels(
+        GetPanelRequestBuilderFingerprint.method.addInstructions(
             0,
             """
                 iget-object v0, p0, $continuationField
@@ -198,7 +196,7 @@ val askFlyoutMenuPatch = patch(
         ElementsTapHandlerConstructorFingerprint.method.apply {
             addInstruction(
                 indexOfFirstInstructionReversedOrThrow(Opcode.RETURN_VOID),
-                "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->onTapHandlerCreated($TAP_HANDLER_ACCESS_INTERFACE)V"
+                "invoke-static { p0 }, $EXTENSION_CLASS->onTapHandlerCreated($TAP_HANDLER_ACCESS_INTERFACE)V"
             )
         }
 
@@ -311,14 +309,14 @@ private fun addSummarizeItemToMenu() {
         if (isPopup) {
             addInstruction(
                 index + 1,
-                "invoke-static/range { v$callerRegister .. v$callerRegister }, " +
+                "invoke-static { v$callerRegister }, " +
                         "$EXTENSION_CLASS->onPopupMenuShown($MENU_ACCESS_INTERFACE)V"
             )
         }
         addInstructions(
             index,
             """
-                invoke-static/range { v$menuRegister .. v$menuRegister }, $EXTENSION_CLASS->addMenuItem($MESSAGE_ACCESS_INTERFACE)Ljava/lang/Object;
+                invoke-static { v$menuRegister }, $EXTENSION_CLASS->addMenuItem($MESSAGE_ACCESS_INTERFACE)Ljava/lang/Object;
                 move-result-object v$menuRegister
                 check-cast v$menuRegister, $menuClass
             """
@@ -345,10 +343,7 @@ private fun addSummarizeItemToMenu() {
         addPatchInterface(
             MENU_ROW_ACCESS_INTERFACE,
             "patch_getMenuItem",
-            """
-                iget-object v0, p0, $rowMenuItemField
-                return-object v0
-            """
+            rowMenuItemField
         )
     }
 
@@ -361,10 +356,7 @@ private fun addSummarizeItemToMenu() {
             addPatchInterface(
                 MENU_ACCESS_INTERFACE,
                 "patch_getRows",
-                """
-                    iget-object v0, p0, ${menu.rowsField}
-                    return-object v0
-                """
+                menu.rowsField
             )
             addPatchInterface(
                 MENU_ACCESS_INTERFACE,
@@ -396,10 +388,10 @@ private fun addSummarizeItemToMenu() {
                 }
             )
 
-            findMutableMethodOf(menu.createRowMethod).addInstructions(
+            menu.createRowMethod.addInstructions(
                 0,
                 """
-                    invoke-static/range { p0 .. p1 }, $EXTENSION_CLASS->onMenuRowCreated($MENU_ACCESS_INTERFACE$MENU_ITEM_ACCESS_INTERFACE)Ljava/lang/Object;
+                    invoke-static { p0, p1 }, $EXTENSION_CLASS->onMenuRowCreated($MENU_ACCESS_INTERFACE$MENU_ITEM_ACCESS_INTERFACE)Ljava/lang/Object;
                     move-result-object p1
                     check-cast p1, $menuItemClass
                 """
@@ -409,10 +401,10 @@ private fun addSummarizeItemToMenu() {
 
     // The bottom sheet handles the taps on its rows itself, and the popup with a tap handler of its rows.
     for (rowTapMethod in listOf(rowTapMatch.method, popupMenu.rowTapMethod)) {
-        mutableClassDefBy(rowTapMethod.definingClass).findMutableMethodOf(rowTapMethod).addInstructionsWithLabels(
+        rowTapMethod.addInstructions(
             0,
             """
-                invoke-static/range { p1 .. p1 }, $EXTENSION_CLASS->onMenuRowTapped(Ljava/lang/Object;)Z
+                invoke-static { p1 }, $EXTENSION_CLASS->onMenuRowTapped(Ljava/lang/Object;)Z
                 move-result v0
                 if-eqz v0, :not_summarize_item
                 return-void
@@ -436,7 +428,7 @@ private fun addSummarizeItemToMenu() {
         )
     ).matchAll(1..2).forEach { itemTapMatch ->
         val itemField = itemTapMatch.instructionMatches[1].getFieldReference()
-        itemTapMatch.method.addInstructionsWithLabels(
+        itemTapMatch.method.addInstructions(
             0,
             """
                 move-object/from16 v0, p0
@@ -461,7 +453,7 @@ private fun addSummarizeItemToMenu() {
  */
 private class MenuRows(
     val type: String,
-    val createRowMethod: Method,
+    val createRowMethod: MutableMethod,
     val rowsField: FieldReference,
     val dismissMethod: Method?,
 )
@@ -472,10 +464,10 @@ private class MenuRows(
  */
 private class PopupMenu(
     val type: String,
-    val createRowMethod: Method,
+    val createRowMethod: MutableMethod,
     val rowsField: FieldReference,
     val dismissMethod: Method,
-    val rowTapMethod: Method,
+    val rowTapMethod: MutableMethod,
 )
 
 private fun findPopupMenu(
@@ -521,13 +513,7 @@ private fun findRowsField(menuClass: ClassDef) = menuClass.fields.single { field
 private fun addElementsResourceLoading(protos: Protos) {
     val processorClass = ElementsFrameworkUpdatesFingerprint.classDef
     val frameworkUpdatesClass = ElementsFrameworkUpdatesReaderFingerprint.method.parameterTypes.first().toString()
-    // Takes the account of the response, which the processor does not use for Elements resources.
-    val processMethod = Fingerprint(
-        definingClass = processorClass.type,
-        accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
-        returnType = "V",
-        parameters = listOf("L", frameworkUpdatesClass)
-    ).method
+    val processMethod = ElementsFrameworkUpdatesProcessFingerprint.method
     val usedResourcesField = processorClass.fields.single { field ->
         !AccessFlags.STATIC.isSet(field.accessFlags) && field.type == "Ljava/util/Set;"
     }
@@ -536,7 +522,7 @@ private fun addElementsResourceLoading(protos: Protos) {
         findInstructionIndicesReversedOrThrow(Opcode.RETURN_VOID).forEach { index ->
             addInstruction(
                 index,
-                "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->onElementsResourceProcessorCreated($ELEMENTS_RESOURCE_PROCESSOR_ACCESS_INTERFACE)V"
+                "invoke-static { p0 }, $EXTENSION_CLASS->onElementsResourceProcessorCreated($ELEMENTS_RESOURCE_PROCESSOR_ACCESS_INTERFACE)V"
             )
         }
     }
@@ -556,10 +542,7 @@ private fun addElementsResourceLoading(protos: Protos) {
         addPatchInterface(
             ELEMENTS_RESOURCE_PROCESSOR_ACCESS_INTERFACE,
             "patch_getUsedResources",
-            """
-                iget-object v0, p0, $usedResourcesField
-                return-object v0
-            """
+            usedResourcesField
         )
     }
 }
@@ -578,7 +561,7 @@ private fun restoreMenuRowTextConstraints() {
         val startConstraintFields = it.instructionMatches.takeLast(2).map { match -> match.getFieldReference() }
 
         // -1 is unset, as the layout of the row does not set them.
-        it.method.addInstructionsWithLabels(
+        it.method.addInstructions(
             0,
             $$"""
                 move-object/from16 v0, p0
@@ -586,6 +569,8 @@ private fun restoreMenuRowTextConstraints() {
                 if-eqz v0, :no_text_container
                 invoke-virtual { v0 }, Landroid/widget/LinearLayout;->getLayoutParams()Landroid/view/ViewGroup$LayoutParams;
                 move-result-object v1
+                instance-of v2, v1, $$constraintsClass
+                if-eqz v2, :no_text_container
                 check-cast v1, $$constraintsClass
                 const/4 v2, -0x1
                 iput v2, v1, $${startConstraintFields[0]}

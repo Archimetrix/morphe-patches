@@ -1,0 +1,202 @@
+/*
+ * Copyright 2026 Morphe.
+ * See the included NOTICE file for GPLv3 Section 7 terms that apply to this code.
+ */
+
+package app.morphe.extension.music.patches.applemusicplayer;
+
+import android.annotation.SuppressLint;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Outline;
+import android.graphics.Shader;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
+import android.view.ViewTreeObserver;
+import android.widget.ImageView;
+
+import androidx.annotation.Nullable;
+
+import java.lang.ref.WeakReference;
+
+import app.morphe.extension.music.shared.AudioVideoModeAccess;
+import app.morphe.extension.shared.Logger;
+import app.morphe.extension.shared.ResourceType;
+import app.morphe.extension.shared.ResourceUtils;
+
+/** Full-player album art backdrop in audio mode, inspired by Apple Music's player. */
+@SuppressWarnings("unused")
+public final class AppleMusicPlayerPatch {
+    private static final int PLAYER_PAGE_ID = ResourceUtils.getIdentifier(ResourceType.ID, "player_page");
+    private static final int MINI_PLAYER_ID = ResourceUtils.getIdentifier(ResourceType.ID, "mini_player");
+    private static final float MIN_PLAYER_HEIGHT = 0.5f;
+    private static WeakReference<AudioVideoModeAccess> modeRef = new WeakReference<>(null);
+    private static WeakReference<BackdropView> backdropRef = new WeakReference<>(null);
+
+    private AppleMusicPlayerPatch() {}
+
+    /** Called from the artwork view's constructor hook. */
+    public static void onPlayerThumbnail(ImageView thumbnail) {
+        try {
+            if (!(thumbnail.getParent() instanceof ViewGroup parent)) return;
+            BackdropView old = backdropRef.get();
+            if (old != null && old.getParent() instanceof ViewGroup oldParent) {
+                old.getViewTreeObserver().removeOnPreDrawListener(old);
+                oldParent.removeView(old);
+                old.restoreThumbnail();
+            }
+
+            BackdropView backdrop = new BackdropView(thumbnail);
+            int index = parent.indexOfChild(thumbnail) + 1;
+            parent.addView(backdrop, index, new ViewGroup.LayoutParams(thumbnail.getLayoutParams()));
+            backdropRef = new WeakReference<>(backdrop);
+            backdrop.updateMode(isAudioMode());
+        } catch (Exception ex) {
+            Logger.printException(() -> "Apple Music player backdrop setup failed", ex);
+        }
+    }
+
+    /** Called at mode dispatcher construction and after each song/video switch. */
+    public static void onAudioVideoModeChanged(AudioVideoModeAccess mode) {
+        modeRef = new WeakReference<>(mode);
+        BackdropView backdrop = backdropRef.get();
+        if (backdrop != null) backdrop.updateMode(isAudioMode());
+    }
+
+    private static boolean isAudioMode() {
+        AudioVideoModeAccess mode = modeRef.get();
+        if (mode == null) return false;
+        try {
+            return mode.patch_isAudioMode();
+        } catch (Exception ex) {
+            Logger.printException(() -> "Apple Music player mode check failed", ex);
+            return false;
+        }
+    }
+
+    /** Covers the player page while remaining a passive sibling below the native controls. */
+    @SuppressLint("ViewConstructor")
+    private static final class BackdropView extends ImageView implements ViewTreeObserver.OnPreDrawListener {
+        private final ImageView thumbnail;
+        private final float originalAlpha;
+        @Nullable private Drawable sourceArt;
+        private int fadeColor = Color.TRANSPARENT;
+        private final GradientDrawable fade = makeFade();
+        private final ViewOutlineProvider topCorners = new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(18));
+            }
+        };
+
+        BackdropView(ImageView thumbnail) {
+            super(thumbnail.getContext());
+            this.thumbnail = thumbnail;
+            this.originalAlpha = thumbnail.getAlpha();
+            setScaleType(ScaleType.CENTER_CROP);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            setClickable(false);
+            setFocusable(false);
+            setClipToOutline(true);
+            setOutlineProvider(topCorners);
+            setForeground(fade);
+            setAlpha(1f);
+            getViewTreeObserver().addOnPreDrawListener(this);
+        }
+
+        private Drawable makeFade() {
+            GradientDrawable fade = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0x00000000, 0x00000000, 0x88000000, 0xFF000000});
+            fade.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+            fade.setGradientRadius(0f);
+            fade.setGradientCenter(0.5f, 0.78f);
+            fade.setCornerRadius(dp(18));
+            return fade;
+        }
+
+        void updateMode(boolean audio) {
+            setVisibility(audio ? VISIBLE : GONE);
+            thumbnail.setAlpha(audio ? 0f : originalAlpha);
+            if (audio) requestLayout();
+        }
+
+        void restoreThumbnail() {
+            thumbnail.setAlpha(originalAlpha);
+        }
+
+        @Override public boolean onPreDraw() {
+            try {
+                if (!isAudioMode()) return true;
+                Drawable art = thumbnail.getDrawable();
+                if (sourceArt != art) {
+                    sourceArt = art;
+                    Drawable.ConstantState state = art == null ? null : art.getConstantState();
+                    setImageDrawable(state == null ? art : state.newDrawable(getResources()).mutate());
+                }
+                ViewGroup page = findPlayerPage();
+                if (page == null || page.getWidth() == 0 || page.getHeight() == 0
+                        || page.getHeight() < page.getRootView().getHeight() * MIN_PLAYER_HEIGHT) {
+                    setVisibility(GONE);
+                    thumbnail.setAlpha(originalAlpha);
+                    return true;
+                }
+
+                setVisibility(VISIBLE);
+                if (thumbnail.getAlpha() != 0f) thumbnail.setAlpha(0f);
+                ViewGroup.LayoutParams params = getLayoutParams();
+                if (params.width != page.getWidth() || params.height != page.getHeight()) {
+                    params.width = page.getWidth();
+                    params.height = page.getHeight();
+                    setLayoutParams(params);
+                }
+                int[] pagePos = new int[2];
+                int[] parentPos = new int[2];
+                page.getLocationInWindow(pagePos);
+                ((View) getParent()).getLocationInWindow(parentPos);
+                setTranslationX(pagePos[0] - parentPos[0] - getLeft());
+                setTranslationY(pagePos[1] - parentPos[1] - getTop());
+                updateFade(resolvePageBackground(page));
+            } catch (Exception ex) {
+                Logger.printException(() -> "Apple Music player backdrop draw failed", ex);
+            }
+            return true;
+        }
+
+        @Nullable private ViewGroup findPlayerPage() {
+            for (ViewParent parent = getParent(); parent instanceof ViewGroup group; parent = group.getParent()) {
+                if (group.getId() == PLAYER_PAGE_ID) {
+                    View mini = group.findViewById(MINI_PLAYER_ID);
+                    if (mini != null && mini.isShown() && mini.getHeight() > 0 && mini.getAlpha() >= 0.85f) {
+                        return null;
+                    }
+                    return group;
+                }
+            }
+            return null;
+        }
+
+        private int resolvePageBackground(ViewGroup page) {
+            Drawable background = page.getBackground();
+            return background instanceof ColorDrawable color ? color.getColor() : Color.rgb(15, 15, 15);
+        }
+
+        private void updateFade(int color) {
+            if (color == fadeColor) return;
+            fadeColor = color;
+            fade.setColors(new int[]{0x00000000, 0x00000000, withAlpha(color, 0.52f), color});
+            invalidate();
+        }
+
+        private int withAlpha(int color, float alpha) {
+            return Color.argb(Math.round(255 * alpha), Color.red(color), Color.green(color), Color.blue(color));
+        }
+
+        private float dp(float value) {
+            return value * getResources().getDisplayMetrics().density;
+        }
+    }
+}

@@ -9,7 +9,6 @@
 
 package app.morphe.extension.youtube.patches;
 
-import static app.morphe.extension.shared.StringRef.str;
 import static app.morphe.extension.youtube.shared.LithoDrawables.getDrawableView;
 
 import android.content.Context;
@@ -19,6 +18,7 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.support.v7.widget.RecyclerView;
 import android.util.Base64;
 import android.util.TypedValue;
@@ -36,15 +36,12 @@ import com.facebook.litho.ComponentHost;
 import com.facebook.litho.TextContent;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
-import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
 import com.google.protobuf.WireFormat;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.lang.ref.WeakReference;
-import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -63,8 +60,6 @@ import app.morphe.extension.shared.ResourceType;
 import app.morphe.extension.shared.ResourceUtils;
 import app.morphe.extension.shared.StringRef;
 import app.morphe.extension.shared.Utils;
-import app.morphe.extension.shared.innertube.utils.AuthUtils;
-import app.morphe.extension.shared.requests.Requester;
 import app.morphe.extension.shared.ui.Dim;
 import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.AccessibilityContext;
 import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.ActionButton;
@@ -102,6 +97,7 @@ import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.LikeEndpo
 import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.LikeStatusEntity;
 import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.LikeStatusEntityKey;
 import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.LikeTarget;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.LockupExperiments;
 import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.LockupInlinePlayback;
 import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.LockupImage;
 import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.LockupMetadata;
@@ -151,14 +147,13 @@ import app.morphe.extension.youtube.patches.components.LayoutComponentsFilter;
 import app.morphe.extension.youtube.patches.theme.SeekbarColorPatch;
 import app.morphe.extension.youtube.patches.utils.FeedVideoCardsPatch;
 import app.morphe.extension.youtube.patches.utils.ProtoNode;
-import app.morphe.extension.youtube.patches.utils.requests.PlaylistRoutes;
 import app.morphe.extension.youtube.settings.Settings;
 import app.morphe.extension.youtube.shared.NavigationBar;
 import app.morphe.extension.youtube.shared.PlayerType;
 
 /**
- * YouTube shows the feed videos as cards (lockup.eml) to the accounts of an A/B test,
- * and with the classic layout (video_lockup_with_attachment.eml) to everyone else.
+ * YouTube shows the feed videos as cards (lockup.e) to the accounts of an A/B test,
+ * and with the classic layout (video_lockup_with_attachment.e) to everyone else.
  * Converts the feed videos to the layout chosen in the settings.
  */
 @SuppressWarnings("unused")
@@ -171,7 +166,12 @@ public class FeedCardLayoutPatch {
         DEFAULT,
         CLASSIC,
         CARDS,
-        CARDS_WITH_ACTION_BUTTONS
+        CARDS_WITH_ACTION_BUTTONS,
+        /**
+         * Cards with a background that fades from the colors of the avatar of the channel.
+         */
+        CARDS_WITH_AVATAR_GLOW,
+        CARDS_WITH_ACTION_BUTTONS_AND_AVATAR_GLOW
     }
 
     /**
@@ -184,47 +184,57 @@ public class FeedCardLayoutPatch {
 
     private static final FeedCardLayout LAYOUT = Settings.FEED_CARD_LAYOUT.get();
     private static final boolean CARD_LAYOUT = LAYOUT == FeedCardLayout.CARDS
-            || LAYOUT == FeedCardLayout.CARDS_WITH_ACTION_BUTTONS;
-    private static final boolean ACTION_BUTTONS = LAYOUT == FeedCardLayout.CARDS_WITH_ACTION_BUTTONS;
+            || LAYOUT == FeedCardLayout.CARDS_WITH_ACTION_BUTTONS
+            || LAYOUT == FeedCardLayout.CARDS_WITH_AVATAR_GLOW
+            || LAYOUT == FeedCardLayout.CARDS_WITH_ACTION_BUTTONS_AND_AVATAR_GLOW;
+    private static final boolean ACTION_BUTTONS = LAYOUT == FeedCardLayout.CARDS_WITH_ACTION_BUTTONS
+            || LAYOUT == FeedCardLayout.CARDS_WITH_ACTION_BUTTONS_AND_AVATAR_GLOW;
+    private static final boolean AVATAR_GLOW = LAYOUT == FeedCardLayout.CARDS_WITH_AVATAR_GLOW
+            || LAYOUT == FeedCardLayout.CARDS_WITH_ACTION_BUTTONS_AND_AVATAR_GLOW;
 
     /**
-     * If the default layout has shown the cards of the newer A/B test, which get the padding of the card layout,
-     * see convertServerCard(). The lists then draw them as cards. The accounts with the older layouts never
-     * get these cards, so their lists are not changed.
+     * If YouTube has sent the cards of a newer A/B test with the default layout, which shows them as they are sent.
+     * The accounts with the older layouts never get these cards.
      */
     private static volatile boolean newServerCardsShown;
 
+    @SuppressWarnings("SameReturnValue")
+    public static boolean isPatchIncluded() {
+        return false; // Modified during patching.
+    }
+
     /**
-     * @return If the lists draw the cards: with the card layout, or with the default layout
-     *         once the cards of the newer A/B test are shown.
+     * @return If the feeds show cards: with the card layout, or with the default layout
+     *         once YouTube has sent the cards of the newer A/B test.
      */
-    private static boolean listsDrawCards() {
+    public static boolean feedShowsCards() {
         return CARD_LAYOUT || newServerCardsShown;
     }
 
     /**
-     * Template names, followed by "|hash" or by a suffix and "|hash" (newer app versions), such as "-fe|hash".
+     * Template names without the end of the extension, as YouTube sends the same templates with the extension ".eml",
+     * or ".e" in a newer A/B test, followed by "|hash" or by a suffix and "|hash", such as ".eml-fe|hash" or ".e-w|hash".
      */
-    private static final String CLASSIC_TEMPLATE = "video_lockup_with_attachment.eml";
-    private static final String CARD_TEMPLATE = "lockup.eml";
-    private static final String THUMBNAIL_BOTTOM_OVERLAY_TEMPLATE = "thumbnail_bottom_overlay.eml";
-    private static final String SHELF_HEADER_TEMPLATE = "shelf_header.eml";
-    private static final String HORIZONTAL_SHELF_TEMPLATE = "horizontal_shelf.eml";
-    private static final String SHORTS_VIDEO_CELL_TEMPLATE = "shorts_video_cell.eml";
+    private static final String CLASSIC_TEMPLATE = "video_lockup_with_attachment.e";
+    private static final String CARD_TEMPLATE = "lockup.e";
+    private static final String THUMBNAIL_BOTTOM_OVERLAY_TEMPLATE = "thumbnail_bottom_overlay.e";
+    private static final String SHELF_HEADER_TEMPLATE = "shelf_header.e";
+    private static final String HORIZONTAL_SHELF_TEMPLATE = "horizontal_shelf.e";
+    private static final String SHORTS_VIDEO_CELL_TEMPLATE = "shorts_video_cell.e";
     /** Template of the Shorts of the Shorts shelf of the channel home. */
-    private static final String SHORTS_PIVOT_ITEM_TEMPLATE = "shorts_pivot_item.eml";
-    private static final String SHORTS_SHELF_TEMPLATE = "shorts_shelf.eml";
-    private static final String GRID_VIDEO_TEMPLATE = "grid_video_wrapper.eml";
+    private static final String SHORTS_PIVOT_ITEM_TEMPLATE = "shorts_pivot_item.e";
+    private static final String SHORTS_SHELF_TEMPLATE = "shorts_shelf.e";
+    private static final String GRID_VIDEO_TEMPLATE = "grid_video_wrapper.e";
     /**
      * Template of the playlists and the podcasts of the vertical shelves, such as in the channel home,
      * with the same model as {@link #GRID_VIDEO_TEMPLATE}.
      */
-    private static final String GRID_COLLECTION_TEMPLATE = "grid_video.eml";
+    private static final String GRID_COLLECTION_TEMPLATE = "grid_video.e";
     /**
      * Template of the playlists and the podcasts in a row of a list, such as in the vertical shelves
      * of the channel home, below the playlists of {@link #GRID_COLLECTION_TEMPLATE}.
      */
-    private static final String COMPACT_PLAYLIST_TEMPLATE = "compact_playlist.eml";
+    private static final String COMPACT_PLAYLIST_TEMPLATE = "compact_playlist.e";
 
     private static final int LOCKUP_CONTENT_TYPE_VIDEO = 1;
     private static final int LOCKUP_CONTENT_TYPE_PLAYLIST = 2;
@@ -234,6 +244,10 @@ public class FeedCardLayoutPatch {
      */
     private static final String PLAYLIST_BROWSE_ID_PREFIX = "VL";
     private static final String MIX_PLAYLIST_ID_PREFIX = "RD";
+    /**
+     * Parameter of the playlist id in the url of the mixes.
+     */
+    private static final String MIX_PLAYLIST_URL_PARAMETER = "list";
     /**
      * Values of the playlists and the mixes of the classic layout.
      */
@@ -256,14 +270,15 @@ public class FeedCardLayoutPatch {
     private static final VideoTemplate THUMBNAIL_BOTTOM_OVERLAY = new VideoTemplate(
             THUMBNAIL_BOTTOM_OVERLAY_TEMPLATE, null, 413471385, 4, 6);
     /**
-     * Suffix of the template names of newer app versions, before "|hash", such as "-fe".
+     * What follows the template names, before "|hash", such as "-fe" or "-w". Anything can follow the name,
+     * as it changes with the A/B tests, except another variant of the template, such as "-js-fe".
      */
-    private static final Pattern TEMPLATE_SUFFIX_PATTERN = Pattern.compile("-\\w+");
+    private static final Pattern TEMPLATE_SUFFIX_PATTERN = Pattern.compile("(?!-js-)[^|]*");
 
     /**
-     * Title text style of the cards (regular weight).
+     * Title text style of the cards (medium weight), the one of the cards sent by YouTube.
      */
-    private static final int CARD_TITLE_STYLE = 29;
+    private static final int CARD_TITLE_STYLE = 4;
     /**
      * Corner radius of the cards, in dp.
      */
@@ -319,6 +334,11 @@ public class FeedCardLayoutPatch {
     private static final int BUTTON_STYLE_MONO = 9;
     private static final int BUTTON_TYPE_TEXT = 3;
     private static final int BUTTON_SIZE_COMPACT = 2;
+    /**
+     * Size and icon style of the action buttons of the cards sent by YouTube, which draw the bold icons larger.
+     */
+    private static final int ACTION_BUTTON_SIZE = 1;
+    private static final int ACTION_BUTTON_ICON_STYLE = 1;
     private static final int THUMBNAIL_BADGE_STYLE_DEFAULT = 1;
     private static final int THUMBNAIL_BADGE_STYLE_LIVE = 2;
     private static final int THUMBNAIL_PROGRESS_BAR_STYLE_EDGE = 3;
@@ -342,17 +362,23 @@ public class FeedCardLayoutPatch {
     private static final int SHOW_ENGAGEMENT_PANEL_ENDPOINT_PANEL_FIELD = 2;
     private static final int SHOW_ENGAGEMENT_PANEL_ENDPOINT_IDENTIFIER_FIELD = 10;
     /**
-     * Fields of the engagement panels of the watch next response.
+     * Fields of the engagement panels, such as the comments panel.
      */
-    private static final int WATCH_NEXT_ENGAGEMENT_PANELS_FIELD = 25;
     private static final int ENGAGEMENT_PANEL_SECTION_LIST_RENDERER_FIELD = 138681066;
     private static final int ENGAGEMENT_PANEL_PANEL_ID_FIELD = 1;
     private static final int ENGAGEMENT_PANEL_HEADER_FIELD = 2;
     private static final int ENGAGEMENT_PANEL_TITLE_HEADER_RENDERER_FIELD = 138681548;
-    private static final int ENGAGEMENT_PANEL_TITLE_HEADER_SUBHEADER_FIELD = 19;
+    private static final int ENGAGEMENT_PANEL_CONTENT_FIELD = 3;
+    private static final int ENGAGEMENT_PANEL_VE_TYPE_FIELD = 5;
+    private static final int ENGAGEMENT_PANEL_COMMENTS_VE_TYPE = 76278;
+    private static final int SECTION_LIST_RENDERER_FIELD = 49399797;
+    private static final int SECTION_LIST_TARGET_ID_FIELD = 17;
+    private static final int CONTINUATION_DATA_FIELD = 60487319;
+    private static final int COMMENTS_TOKEN_VIDEO_ID_FIELD = 4;
     private static final int ENGAGEMENT_PANEL_VISIBILITY_FIELD = 9;
     private static final int ENGAGEMENT_PANEL_VISIBILITY_EXPANDED = 1;
     private static final int ENGAGEMENT_PANEL_IDENTIFIER_FIELD = 18;
+    private static final int ENGAGEMENT_PANEL_REPLACE_FIELD = 20;
     private static final int ENGAGEMENT_PANEL_IDENTIFIER_SURFACE_FIELD = 1;
     private static final int ENGAGEMENT_PANEL_IDENTIFIER_TAG_FIELD = 3;
     /**
@@ -365,7 +391,8 @@ public class FeedCardLayoutPatch {
     /**
      * Menu items that the menu of the cards with a save button doesn't have.
      */
-    private static final StringRef SAVE_TO_WATCH_LATER = StringRef.sfc("morphe_save_to_watch_later_flyout_title");
+    private static final StringRef SAVE_TO_WATCH_LATER = StringRef.sfc("morphe_save_to_watch_later_title");
+    private static final StringRef COMMENTS_TITLE = StringRef.sfc("morphe_feed_card_layout_comments");
     private static final StringRef SAVE_TO_PLAYLIST = StringRef.sfc("accessibility_save_to_playlists");
     private static final String SENDER_VIEW_KEY = "com.google.android.libraries.youtube.rendering.elements.sender_view";
     /**
@@ -400,9 +427,10 @@ public class FeedCardLayoutPatch {
      */
     private static final char VIDEO_SHELF_ROW_LABEL_MARKER = '\u2061';
     /**
-     * Invisible character before the marker of the cards, in the label of the cards without inline playback.
+     * Invisible character before the marker of the cards, in the label of the cards whose template draws no background
+     * below the thumbnail.
      */
-    private static final char NO_INLINE_PLAYBACK_CARD_LABEL_MARKER = '\u2062';
+    private static final char NO_BACKGROUND_CARD_LABEL_MARKER = '\u2062';
     /**
      * Invisible character before the marker of the Shorts, in the label of the Shorts of the Shorts shelf
      * of the channel home, whose rows fill the width with the list.
@@ -432,11 +460,16 @@ public class FeedCardLayoutPatch {
             GRID_COLLECTION_TEMPLATE, COMPACT_PLAYLIST_TEMPLATE}
             : new String[]{CARD_TEMPLATE};
     /**
-     * Templates changed by the default layout: the cards of a newer A/B test, and the Shorts shelves
-     * and the shelf headers of the same A/B test.
+     * Templates of the cards and of the Shorts shelves of a newer A/B test, which the default layout looks for.
      */
     private static final ByteTrieSearch defaultLayoutSearch = new ByteTrieSearch(
-            ByteTrieSearch.convertStringsToBytes(CARD_TEMPLATE, SHELF_HEADER_TEMPLATE, SHORTS_VIDEO_CELL_TEMPLATE));
+            ByteTrieSearch.convertStringsToBytes(CARD_TEMPLATE, SHORTS_VIDEO_CELL_TEMPLATE));
+    /**
+     * Experiment of the blurred background at the bottom of the cards, enableBlurredBottomBackground (field 500561)
+     * set to true, in the bytes of the elements.
+     */
+    private static final ByteTrieSearch blurredBottomBackgroundSearch = new ByteTrieSearch(
+            new byte[]{(byte) 0x88, (byte) 0xB5, (byte) 0xF4, 0x01, 0x01});
     /**
      * Labels of the shelf headers, in the bytes of the converted elements.
      */
@@ -477,7 +510,7 @@ public class FeedCardLayoutPatch {
     private static final long TEMPLATE_CHECK_INTERVAL_MILLIS = 60_000;
 
     @Nullable
-    private static Icons icons;
+    private static Icons actionButtonIcons;
     /**
      * Whether the elements are converted cards, by the bytes of the converted element, which the list items keep.
      * The arrays are compared by identity.
@@ -574,6 +607,14 @@ public class FeedCardLayoutPatch {
      * The list item whose spacing is set, until its element is known.
      */
     private static WeakReference<View> dividerItemView = new WeakReference<>(null);
+    /**
+     * If the comment button of a card is opening the comments panel.
+     */
+    private static boolean openingCommentsPanel;
+    /**
+     * The engagement panel controller that shows the comments panel that the comment button of the cards opens.
+     */
+    private static WeakReference<Object> commentsPanelController = new WeakReference<>(null);
     /**
      * Whether the elements are shelves with the card layout, by the bytes of the converted element.
      * The arrays are compared by identity.
@@ -772,17 +813,20 @@ public class FeedCardLayoutPatch {
     }
 
     /**
-     * Icons of the action buttons. The bold icons are not available on older versions of the app.
+     * Icons of the action buttons, the bold ones of the cards sent by YouTube.
+     * The bold icons are not available on older versions of the app.
      */
     @SuppressWarnings("ClassCanBeRecord")
     private static final class Icons {
+        final boolean bold;
         final String like;
         final String liked;
         final String comment;
         final String save;
         final String saved;
 
-        Icons(String like, String liked, String comment, String save, String saved) {
+        Icons(boolean bold, String like, String liked, String comment, String save, String saved) {
+            this.bold = bold;
             this.like = like;
             this.liked = liked;
             this.comment = comment;
@@ -791,19 +835,102 @@ public class FeedCardLayoutPatch {
         }
     }
 
+    private static Icons getIcons() {
+        if (actionButtonIcons == null) {
+            if (ResourceUtils.getDrawableIdentifier("yt_outline_experimental_thumb_up_black_24") != 0
+                    && ResourceUtils.getDrawableIdentifier("yt_outline_experimental_text_bubble_black_24") != 0
+                    && ResourceUtils.getDrawableIdentifier("yt_outline_experimental_bookmark_black_24") != 0) {
+                actionButtonIcons = new Icons(
+                        true,
+                        "yt_outline_experimental_thumb_up_black_24",
+                        "yt_fill_experimental_thumb_up_black_24",
+                        "yt_outline_experimental_text_bubble_black_24",
+                        "yt_outline_experimental_bookmark_black_24",
+                        "yt_fill_experimental_bookmark_black_24"
+                );
+            } else {
+                actionButtonIcons = new Icons(
+                        false,
+                        "yt_outline_thumb_up_black_24",
+                        "yt_fill_thumb_up_black_24",
+                        "yt_outline_message_bubble_left_black_24",
+                        "yt_outline_bookmark_black_24",
+                        "yt_fill_bookmark_black_24"
+                );
+            }
+        }
+        return actionButtonIcons;
+    }
+
     /**
      * Injection point.
      */
     public static byte[] setFeedCardLayout(byte[] bytes) {
-        // The default layout changes only the cards of a newer A/B test, see convertServerCard(),
-        // and the spacing of the Shorts shelves and the shelf headers of the same A/B test.
-        if (LAYOUT == FeedCardLayout.DEFAULT && !defaultLayoutSearch.matches(bytes)) {
+        if (LAYOUT == FeedCardLayout.DEFAULT) {
+            // The default layout shows the elements as YouTube sends them, and only checks if YouTube sends
+            // the cards of a newer A/B test, see feedShowsCards(). The cards only get the avatar glow
+            // instead of the blurred background at the bottom.
+            if ((!newServerCardsShown && defaultLayoutSearch.matches(bytes))
+                    || blurredBottomBackgroundSearch.matches(bytes)) {
+                try {
+                    Element element = Element.parseFrom(bytes);
+                    ComponentType componentType = element.getType().getComponentType();
+                    String uri = componentType.getTemplateConfig().getUriTemplateConfig().getUri();
+                    ElementModel model = componentType.getModel();
+                    final boolean isCard = isTemplate(uri, CARD_TEMPLATE) && model.hasLockupModel();
+                    // The cards of this A/B test have no padding, unlike the cards of an older A/B test,
+                    // and the grid of its Shorts shelf has no margins.
+                    final boolean newCard = isCard && !model.getLockupModel().hasPadding();
+                    final boolean newShortsShelf = isTemplate(uri, SHORTS_VIDEO_CELL_TEMPLATE)
+                            && model.hasShortsVideoCellModel()
+                            && model.getShortsVideoCellModel().getGrid().getNoMargins();
+                    if (newCard || newShortsShelf) {
+                        newServerCardsShown = true;
+                    }
+
+                    // The cards of a newer A/B test have a blurred background at the bottom, which RenderNext draws
+                    // as a fade into the card. The app is always rendered with Litho, which draws it as a panel with
+                    // rounded corners that show light arcs on the card, so the cards get the avatar glow of the
+                    // layouts with the avatar glow instead, a background that fades from the colors of the avatar
+                    // of the channel into the card, as the fade of RenderNext. The rest of the style of the server
+                    // is kept, such as the rounded corners.
+                    // The label of the card ends with the marker of the converted cards, so the background of the
+                    // card is found and keeps its color, see getCardColor().
+                    LockupModel card = model.getLockupModel();
+                    ElementsExperiments experiments = card.getContext().getElementsExperiments();
+                    CardLayoutExperiments cardExperiments = experiments.getCardLayoutExperiments();
+                    if (isCard && cardExperiments.getEnableBlurredBottomBackground()) {
+                        LockupViewModel lockupViewModel = card.getViewModel().getLockupViewModel();
+                        RendererContext rendererContext = lockupViewModel.getRendererContext();
+                        AccessibilityContext accessibility = rendererContext.getAccessibilityContext();
+                        return element.toBuilder()
+                                .setType(element.getType().toBuilder().setComponentType(componentType.toBuilder()
+                                        .setModel(model.toBuilder().setLockupModel(card.toBuilder()
+                                                .setContext(card.getContext().toBuilder()
+                                                        .setElementsExperiments(experiments.toBuilder()
+                                                                .setCardLayoutExperiments(cardExperiments.toBuilder()
+                                                                        .clearEnableBlurredBottomBackground()
+                                                                        .setEnableColorSampledBackground(true)
+                                                                        .setEnableMetadataBackground(true))))
+                                                .setViewModel(card.getViewModel().toBuilder()
+                                                        .setLockupViewModel(lockupViewModel.toBuilder()
+                                                                .setRendererContext(rendererContext.toBuilder()
+                                                                        .setAccessibilityContext(accessibility.toBuilder()
+                                                                                .setLabel(accessibility.getLabel()
+                                                                                        + CARD_LABEL_MARKER)))))))))
+                                .build()
+                                .toByteArray();
+                    }
+                } catch (Exception ex) {
+                    Logger.printException(() -> "setFeedCardLayout failure", ex);
+                }
+            }
             return bytes;
         }
 
         try {
             final String elementText = FeedVideoCardsPatch.getElementText(bytes);
-            if (LAYOUT != FeedCardLayout.DEFAULT && FeedVideoCardsPatch.lacksAll(elementText, elementTemplates)) {
+            if (FeedVideoCardsPatch.lacksAll(elementText, elementTemplates)) {
                 // The elements of the layout of the setting give the current version of its template:
                 // the uri and the fields are taken from the element, if it's an element of the template.
                 // After the first element, the elements are checked once in a while, to follow a new version.
@@ -856,29 +983,7 @@ public class FeedCardLayoutPatch {
             ElementModel model = componentType.getModel();
 
             ComponentType converted = null;
-            if (LAYOUT == FeedCardLayout.DEFAULT) {
-                if (isTemplate(uri, CARD_TEMPLATE) && model.hasLockupModel()) {
-                    converted = convertServerCard(componentType, model);
-                    if (converted != null) {
-                        // The lists draw the cards of the newer A/B test from now on.
-                        newServerCardsShown = true;
-                    }
-                } else if (isTemplate(uri, SHELF_HEADER_TEMPLATE) && model.hasShelfHeaderModel()
-                        && !model.getShelfHeaderModel().getContext().getElementsExperiments()
-                        .getLockupExperiments().isEmpty()) {
-                    // The shelf headers of the newer A/B test keep their style, and are found in the lists
-                    // by their label, to move their buttons inside the spacing of the cards, see fitShelfHeaders().
-                    converted = markShelfHeader(componentType, model.getShelfHeaderModel());
-                } else if (isTemplate(uri, SHORTS_VIDEO_CELL_TEMPLATE) && model.hasShortsVideoCellModel()) {
-                    ShortsVideoCellModel cell = model.getShortsVideoCellModel();
-                    converted = markShortsCell(componentType, cell);
-                    if (cell.getGrid().getNoMargins()) {
-                        // The Shorts shelf of the newer A/B test can be above its first card, such as at the top
-                        // of the Home feed, and the lists draw the cards from now on.
-                        newServerCardsShown = true;
-                    }
-                }
-            } else if (CARD_LAYOUT) {
+            if (CARD_LAYOUT) {
                 if (isTemplate(uri, CLASSIC_TEMPLATE) && model.hasVideoWithContextModel()) {
                     VideoWithContextModel classic = model.getVideoWithContextModel();
                     toCard: {
@@ -947,19 +1052,31 @@ public class FeedCardLayoutPatch {
                         }
 
                         // Playlists open their page, and show the number of videos instead of the duration.
+                        // Mixes open their first video, and show the mix badge instead of the duration.
                         InnertubeCommandHolder onTap = InnertubeCommandHolder.parseFrom(data.getOnTap());
-                        final boolean isPlaylist = onTap.getInnertubeCommand().hasBrowseEndpoint();
+                        final boolean isMix = thumbnail.getIsMix();
+                        final boolean isPlaylist = isMix || onTap.getInnertubeCommand().hasBrowseEndpoint();
                         String contentId;
                         String badgeText;
                         String badgeLabel;
                         if (isPlaylist) {
-                            String browseId = onTap.getInnertubeCommand().getBrowseEndpoint().getBrowseId();
-                            if (!browseId.startsWith(PLAYLIST_BROWSE_ID_PREFIX)
-                                    || thumbnail.getVideoCountText().isEmpty()) {
+                            if (isMix) {
+                                // The url of the mixes is the url of the first video in the mix playlist.
+                                contentId = Uri.parse(videoData.getUrl()).getQueryParameter(MIX_PLAYLIST_URL_PARAMETER);
+                                if (contentId == null || !contentId.startsWith(MIX_PLAYLIST_ID_PREFIX)) {
+                                    break toCard;
+                                }
+                            } else {
+                                String browseId = onTap.getInnertubeCommand().getBrowseEndpoint().getBrowseId();
+                                if (!browseId.startsWith(PLAYLIST_BROWSE_ID_PREFIX)) {
+                                    break toCard;
+                                }
+                                contentId = browseId.substring(PLAYLIST_BROWSE_ID_PREFIX.length());
+                            }
+                            badgeText = thumbnail.getVideoCountText();
+                            if (badgeText.isEmpty()) {
                                 break toCard;
                             }
-                            contentId = browseId.substring(PLAYLIST_BROWSE_ID_PREFIX.length());
-                            badgeText = thumbnail.getVideoCountText();
                             badgeLabel = badgeText;
                         } else {
                             Matcher videoId = VIDEO_ID_PATTERN.matcher(
@@ -1118,34 +1235,13 @@ public class FeedCardLayoutPatch {
 
                         InnertubeCommandHolder menuOnTap = InnertubeCommandHolder.parseFrom(data.getMenuOnTap());
                         metadata.setMenuButton(ButtonViewModelHolder.newBuilder()
-                                .setButtonViewModel(button("MORE_VERT", data.getMenuAccessibilityText(), menuOnTap)));
+                                .setButtonViewModel(button("MORE_VERT", data.getMenuAccessibilityText(), menuOnTap,
+                                        false)));
 
                         // The comment button opens the video with the comments, which are opened when the watch page
                         // is loaded, and the save button saves the video to 'Watch later'.
                         if (ACTION_BUTTONS && !isPlaylist) {
-                            if (icons == null) {
-                                // The bold icons are not available on older versions of the app.
-                                if (ResourceUtils.getDrawableIdentifier("yt_delhi_thumbs_up_not_filled_24dp") != 0
-                                        && ResourceUtils.getDrawableIdentifier("yt_delhi_comment_24dp") != 0
-                                        && ResourceUtils.getDrawableIdentifier("yt_delhi_bookmark_not_filled_24dp")
-                                        != 0) {
-                                    icons = new Icons(
-                                            "yt_delhi_thumbs_up_not_filled_24dp",
-                                            "yt_delhi_thumbs_up_filled_24dp",
-                                            "yt_delhi_comment_24dp",
-                                            "yt_delhi_bookmark_not_filled_24dp",
-                                            "yt_delhi_bookmark_filled_24dp"
-                                    );
-                                } else {
-                                    icons = new Icons(
-                                            "yt_outline_thumb_up_black_24",
-                                            "yt_fill_thumb_up_black_24",
-                                            "yt_outline_message_bubble_left_black_24",
-                                            "yt_outline_bookmark_black_24",
-                                            "yt_fill_bookmark_black_24"
-                                    );
-                                }
-                            }
+                            Icons icons = getIcons();
 
                             // The command of the 'Save to Watch later' item of the menu.
                             // Without the item, such as in some menus, the button opens the menu.
@@ -1169,9 +1265,10 @@ public class FeedCardLayoutPatch {
                                             .setLikeButtonViewModel(LikeButtonViewModel.newBuilder()
                                                     .setToggleButtonViewModel(toggleButton(
                                                             button(icons.like, "",
-                                                                    likeCommand(contentId, LIKE_STATUS_LIKE)),
+                                                                    likeCommand(contentId, LIKE_STATUS_LIKE), true),
                                                             button(icons.liked, "",
-                                                                    likeCommand(contentId, LIKE_STATUS_INDIFFERENT))))
+                                                                    likeCommand(contentId, LIKE_STATUS_INDIFFERENT),
+                                                                    true)))
                                                     .setLikeStatusEntityKey(entityKey)
                                                     .setLikeStatusEntity(LikeStatusEntity.newBuilder()
                                                             .setKey(entityKey)
@@ -1179,22 +1276,22 @@ public class FeedCardLayoutPatch {
                                                     .setLikeCountEnabled(1)))
                                     .addActionButtons(ActionButton.newBuilder()
                                             .setButtonViewModel(button(icons.comment,
-                                                    str("morphe_feed_card_layout_comments")
+                                                    COMMENTS_TITLE.toString()
                                                             + COMMENT_BUTTON_LABEL_MARKER,
-                                                    InnertubeCommandHolder.parseFrom(data.getOnTap()))))
+                                                    InnertubeCommandHolder.parseFrom(data.getOnTap()), true)))
                                     .addActionButtons(ActionButton.newBuilder()
                                             .setAddToPlaylistButtonViewModel(AddToPlaylistButtonViewModel.newBuilder()
                                                     .setToggleButtonViewModel(toggleButton(
-                                                            button(icons.save, "", saveOnTap),
-                                                            button(icons.saved, "", saveOnTap)))
+                                                            button(icons.save, "", saveOnTap, true),
+                                                            button(icons.saved, "", saveOnTap, true)))
                                                     .setAddToPlaylistEntityKey(saveEntityKey)));
                         }
 
-                        // The template draws the background below the thumbnail only for the cards with inline
-                        // playback, so the list draws it for the other cards, such as the playlists.
+                        // The template draws the background below the thumbnail only for the videos with inline
+                        // playback, so the list draws it for the other cards, such as the playlists and the mixes.
                         String label = data.getAccessibilityText();
-                        if (data.getInlinePlayback().isEmpty()) {
-                            label += NO_INLINE_PLAYBACK_CARD_LABEL_MARKER;
+                        if (isPlaylist || data.getInlinePlayback().isEmpty()) {
+                            label += NO_BACKGROUND_CARD_LABEL_MARKER;
                         }
 
                         LockupViewModel.Builder lockupViewModel = LockupViewModel.newBuilder()
@@ -1342,6 +1439,13 @@ public class FeedCardLayoutPatch {
                     VideoThumbnail.Builder thumbnail = VideoThumbnail.newBuilder()
                             .setImage(thumbnailViewModel.getImage());
                     for (ThumbnailOverlay overlay : thumbnailViewModel.getOverlaysList()) {
+                        // The cards have the watched percentage, and the classic layout has the watched fraction.
+                        final float watchedPercentage = overlay.getThumbnailBottomOverlayViewModel().getProgressBar()
+                                .getThumbnailOverlayProgressBarViewModel().getProgress();
+                        if (watchedPercentage > 0) {
+                            thumbnail.setProgress(watchedPercentage / 100);
+                        }
+
                         List<ThumbnailBadge> badges = overlay.hasThumbnailOverlayBadgeViewModel()
                                 ? overlay.getThumbnailOverlayBadgeViewModel().getThumbnailBadgesList()
                                 : overlay.getThumbnailBottomOverlayViewModel().getBadgesList();
@@ -1479,13 +1583,17 @@ public class FeedCardLayoutPatch {
                             .build();
                 }
 
-                // The other cards, such as the posts, have no classic layout. The experiments of the card layout are
-                // sent only to the accounts of the A/B test, so without them the card style is not drawn.
+                // The other cards, such as the posts, have no classic layout, and the videos keep the card layout
+                // while the classic template is not cached, such as after the app data is cleared. The experiments
+                // of the card layout are sent only to the accounts of the A/B test, so without them the card style
+                // is not drawn. The videos also lose the buttons, which the classic layout does not have.
                 ElementsExperiments experiments = card.getContext().getElementsExperiments();
-                if (converted == null && experiments.hasCardLayoutExperiments()) {
+                LockupModel withoutButtons = converted == null ? removeActionButtons(card) : null;
+                if (withoutButtons != null || (converted == null && experiments.hasCardLayoutExperiments())) {
+                    LockupModel classicCard = withoutButtons == null ? card : withoutButtons;
                     converted = componentType.toBuilder()
-                            .setModel(model.toBuilder().setLockupModel(card.toBuilder()
-                                    .setContext(card.getContext().toBuilder()
+                            .setModel(model.toBuilder().setLockupModel(classicCard.toBuilder()
+                                    .setContext(classicCard.getContext().toBuilder()
                                             .setElementsExperiments(experiments.toBuilder().clearCardLayoutExperiments()))))
                             .build();
                 }
@@ -1512,7 +1620,7 @@ public class FeedCardLayoutPatch {
      */
     public static void onChildAdded(RecyclerView recyclerView, View child) {
         try {
-            if (!listsDrawCards() || child == null) {
+            if (!CARD_LAYOUT || child == null) {
                 return;
             }
 
@@ -1539,27 +1647,31 @@ public class FeedCardLayoutPatch {
      */
     public static int getCardColor(Drawable drawable, int color) {
         try {
-            if (listsDrawCards() && Color.alpha(color) == 255) {
+            // With the default layout, only the cards that YouTube sends are found, by the marker that
+            // setFeedCardLayout() adds to their label, and they keep their own outline.
+            if (feedShowsCards() && Color.alpha(color) == 255) {
                 boolean inCard = false;
                 View view = getDrawableView(drawable);
                 while (view != null) {
                     // The card can be drawn before it's added to the list.
                     if (isCardLabel(view.getContentDescription())) {
-                        // The label can be on a view inside the list item, which the padding of the card
-                        // already moves in, so the outline is set on the list item, or on the column of a row of cards.
-                        View item = view;
-                        View column = view;
-                        while (item.getParent() instanceof View parentView && !(parentView instanceof RecyclerView)) {
-                            column = item;
-                            item = parentView;
+                        if (CARD_LAYOUT) {
+                            // The label can be on a view inside the list item, which the padding of the card already
+                            // moves in, so the outline is set on the list item, or on the column of a row of cards.
+                            View item = view;
+                            View column = view;
+                            while (item.getParent() instanceof View parentView
+                                    && !(parentView instanceof RecyclerView)) {
+                                column = item;
+                                item = parentView;
+                            }
+                            setCardOutline(isCardRow(item) ? column : item, CARD_OUTLINE);
                         }
-                        setCardOutline(isCardRow(item) ? column : item, CARD_OUTLINE);
                         inCard = true;
                         break;
                     }
                     ViewParent parent = view.getParent();
                     if (parent instanceof RecyclerView recyclerView) {
-                        // The other items of the feed are cards only with the card layout.
                         if (CARD_LAYOUT && recyclerView.getId() == getFeedId()) {
                             // The background is mounted before the content of the item,
                             // so a bar of chips is found only after the item is mounted.
@@ -1596,20 +1708,8 @@ public class FeedCardLayoutPatch {
      */
     public static Object getDividerItem(@Nullable Object item) {
         try {
-            if (listsDrawCards() && item instanceof ElementItemInterface element) {
-                byte[] bytes = element.patch_getElementBytes();
-                if (bytes != null) {
-                    Boolean card = cardElements.get(bytes);
-                    if (card == null) {
-                        card = CARD.search.matches(bytes) && isCardLabel(Element.parseFrom(bytes).getType()
-                                .getComponentType().getModel().getLockupModel().getViewModel().getLockupViewModel()
-                                .getRendererContext().getAccessibilityContext().getLabel());
-                        cardElements.put(bytes, card);
-                    }
-                    if (card) {
-                        return ITEM_WITHOUT_DIVIDER;
-                    }
-                }
+            if (CARD_LAYOUT && isCardItem(item)) {
+                return ITEM_WITHOUT_DIVIDER;
             }
         } catch (Exception ex) {
             Logger.printException(() -> "getDividerItem failure", ex);
@@ -1618,16 +1718,37 @@ public class FeedCardLayoutPatch {
     }
 
     /**
+     * @return If the item is a card with the spacing of the cards.
+     */
+    private static boolean isCardItem(@Nullable Object item) throws InvalidProtocolBufferException {
+        if (!(item instanceof ElementItemInterface element)) {
+            return false;
+        }
+        byte[] bytes = element.patch_getElementBytes();
+        if (bytes == null) {
+            return false;
+        }
+        Boolean card = cardElements.get(bytes);
+        if (card == null) {
+            card = CARD.search.matches(bytes) && isCardLabel(Element.parseFrom(bytes).getType()
+                    .getComponentType().getModel().getLockupModel().getViewModel().getLockupViewModel()
+                    .getRendererContext().getAccessibilityContext().getLabel());
+            cardElements.put(bytes, card);
+        }
+        return card;
+    }
+
+    /**
      * Injection point.
      * Called when the layout of a section of a list is made.
      *
      * @param columnCount Columns of the section.
      * @param rowGapDp    Gap between the rows of the section.
-     * @return The gap between the rows, which is removed from the sections of one column when the lists draw cards,
+     * @return The gap between the rows, which is removed from the sections of one column with the card layout,
      *         as the cards have their own spacing.
      */
     public static float getSectionRowGap(int columnCount, float rowGapDp) {
-        return listsDrawCards() && columnCount == 1 ? 0 : rowGapDp;
+        return CARD_LAYOUT && columnCount == 1 ? 0 : rowGapDp;
     }
 
     /**
@@ -1636,7 +1757,7 @@ public class FeedCardLayoutPatch {
      */
     public static void setDividerItemView(View view) {
         try {
-            if (!listsDrawCards()) {
+            if (!CARD_LAYOUT) {
                 return;
             }
 
@@ -1656,7 +1777,7 @@ public class FeedCardLayoutPatch {
      */
     public static void setDividerItem(@Nullable Object item) {
         try {
-            if (!listsDrawCards()) {
+            if (!CARD_LAYOUT) {
                 return;
             }
 
@@ -1731,9 +1852,8 @@ public class FeedCardLayoutPatch {
         if (outline == null && isShortsPivotRow(child)) {
             outline = FEED_ITEM_OUTLINE;
         }
-        // The items of the feed are cards, also the ones that YouTube sends as cards and are not converted,
-        // only with the card layout.
-        if (outline == null && CARD_LAYOUT && child.getParent() instanceof RecyclerView recyclerView
+        // The items of the feed are cards, also the ones that YouTube sends as cards and are not converted.
+        if (outline == null && child.getParent() instanceof RecyclerView recyclerView
                 && recyclerView.getId() == getFeedId() && !isChipBar(child)) {
             outline = (isShelfHeader(child) || isVideoShelfHeader(child)) && !hasNestedList(child)
                     ? SHELF_HEADER_OUTLINE
@@ -1785,13 +1905,19 @@ public class FeedCardLayoutPatch {
             view.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             view.setClipToOutline(false);
         }
+        // The rounded corners clip each drawing of the card on its own, so at the corners the partly transparent
+        // edge pixels of a layer show the layers below it, such as the bright color of the avatar glow below
+        // the dark background of the metadata, as a light arc. A card drawn into a layer is clipped once as a whole.
+        if (outline != null || current instanceof CardOutlineProvider) {
+            view.setLayerType(outline != null ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
+        }
     }
 
     /**
      * The accessibility label of the converted videos ends with an invisible character,
      * to find the cards in lists that have other items.
      */
-    private static boolean isCardLabel(@Nullable CharSequence label) {
+    public static boolean isCardLabel(@Nullable CharSequence label) {
         return endsWith(label, CARD_LABEL_MARKER);
     }
 
@@ -1956,7 +2082,7 @@ public class FeedCardLayoutPatch {
 
                         // Updates the clips of the Shorts of the Shorts shelves, without drawing the shelves.
                         shortsCellOutlines.clear();
-                        for (int i = 0, count = CARD_LAYOUT ? current.getChildCount() : 0; i < count; i++) {
+                        for (int i = 0, count = current.getChildCount(); i < count; i++) {
                             View item = current.getChildAt(i);
                             if (item.getHeight() > 0 && isShortsRow(item)) {
                                 View above = findItemAbove(current, item);
@@ -2055,7 +2181,7 @@ public class FeedCardLayoutPatch {
      */
     public static void onListDraw(RecyclerView list, Canvas canvas) {
         try {
-            if (!listsDrawCards() || canvas == null) {
+            if (!CARD_LAYOUT || canvas == null) {
                 return;
             }
 
@@ -2127,11 +2253,10 @@ public class FeedCardLayoutPatch {
                     continue;
                 }
 
-                // First visible row of a Shorts shelf. The default layout changes only the margins of the Shorts
-                // of the newer A/B test, see markShortsCell().
+                // First visible row of a Shorts shelf.
                 if (isShortsRow(item)) {
                     View above = findItemAbove(list, item);
-                    if (CARD_LAYOUT && (above == null || !isShortsRow(above))) {
+                    if (above == null || !isShortsRow(above)) {
                         drawShortsShelfCard(list, above, item, canvas);
                     }
                     continue;
@@ -2298,23 +2423,29 @@ public class FeedCardLayoutPatch {
     }
 
     /**
+     * @return The first row of Shorts and the rows of Shorts below it.
+     */
+    private static List<View> findShortsRows(RecyclerView list, View firstRow) {
+        List<View> rows = new ArrayList<>();
+        for (View row = firstRow; row != null && isShortsRow(row); row = findItemBelow(list, row)) {
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    /**
      * The Shorts shelf is one card, with the header and the rows of Shorts below it.
      * Only the outer corners of the card are rounded, and the Shorts fill the card.
      *
      * @param above The list item above the first row of Shorts, or null if the item above it is not in the list.
      */
-    private static void drawShortsShelfCard(RecyclerView list, @Nullable View above, @NonNull View firstRow,
+    private static void drawShortsShelfCard(RecyclerView list, @Nullable View above, View firstRow,
                                             @Nullable Canvas canvas) {
         // The Shorts shelf header or another shelf header above the Shorts,
         // or null if the item above the Shorts is not a shelf header.
         View header = above != null && (isShelfHeader(above) || isVideoShelfHeader(above)) ? above : null;
         // The rows of Shorts are the list items below the header, which can be scrolled out of the list.
-        List<View> rows = new ArrayList<>();
-        View item = firstRow;
-        while (item != null && isShortsRow(item)) {
-            rows.add(item);
-            item = findItemBelow(list, item);
-        }
+        List<View> rows = findShortsRows(list, firstRow);
 
         // The card is as wide as the Shorts, and ends at the bottom of the last row of Shorts.
         // The Shorts are laid out in columns centered in the row, and the last row can have fewer Shorts,
@@ -2682,13 +2813,13 @@ public class FeedCardLayoutPatch {
     }
 
     /**
-     * The cards without inline playback, such as the playlists, have no background below the thumbnail.
+     * The playlists and the cards without inline playback have no background below the thumbnail.
      * The label is on the card, or on a view inside it, depending on the server experiments of the account.
      */
     private static boolean isCardWithoutBackground(View card) {
         CharSequence label = findLabelMarker(card, CARD_LABEL_MARKER, 0);
         return label != null && label.length() > 1
-                && label.charAt(label.length() - 2) == NO_INLINE_PLAYBACK_CARD_LABEL_MARKER;
+                && label.charAt(label.length() - 2) == NO_BACKGROUND_CARD_LABEL_MARKER;
     }
 
     /**
@@ -2742,97 +2873,63 @@ public class FeedCardLayoutPatch {
 
             String videoId = videoIdField.getText();
             Logger.printDebug(() -> "Opening the comments panel of: " + videoId);
-            // The headers of the account that is signed in now, not when the request runs.
-            Map<String, String> authHeaders = AuthUtils.getRequestHeader();
 
-            Utils.runOnBackgroundThread(() -> {
-                byte[] panelCommand = null;
-                try {
-                    // The comments panel of the watch page has the token that loads the comments.
-                    byte[] requestBody = PlaylistRoutes.videoBody(videoId);
-                    HttpURLConnection connection = PlaylistRoutes.getConnection(
-                            PlaylistRoutes.GET_ENGAGEMENT_PANELS, authHeaders);
-                    connection.setFixedLengthStreamingMode(requestBody.length);
-                    connection.getOutputStream().write(requestBody);
-
-                    final int responseCode = connection.getResponseCode();
-                    List<ProtoNode> response = responseCode == Requester.HTTP_STATUS_CODE_SUCCESS
-                            ? ProtoNode.parse(Requester.parseBytes(connection))
-                            : null;
-                    if (response == null) {
-                        Logger.printInfo(() -> "Engagement panels request failed with code: " + responseCode);
-                    } else {
-                        for (ProtoNode panel : response) {
-                            if (panel.getFieldNumber() != WATCH_NEXT_ENGAGEMENT_PANELS_FIELD
-                                    || panel.children == null) continue;
-
-                            ProtoNode renderer = ProtoNode.field(panel.children,
-                                    ENGAGEMENT_PANEL_SECTION_LIST_RENDERER_FIELD);
-                            ProtoNode panelIdField = renderer == null || renderer.children == null
-                                    ? null
-                                    : ProtoNode.field(renderer.children, ENGAGEMENT_PANEL_PANEL_ID_FIELD);
-                            if (panelIdField == null || !panelIdField.isText()
-                                    || !Utils.equalsAny(panelIdField.getText(), COMMENTS_PANEL_IDS)) continue;
-
-                            String panelId = panelIdField.getText();
-                            // The panel is shown over the feed, which hides the panels of other surfaces.
-                            ByteArrayOutputStream identifier = new ByteArrayOutputStream();
-                            CodedOutputStream identifierOutput = CodedOutputStream.newInstance(identifier);
-                            identifierOutput.writeEnum(ENGAGEMENT_PANEL_IDENTIFIER_SURFACE_FIELD,
-                                    ENGAGEMENT_PANEL_SURFACE_SHORTS);
-                            identifierOutput.writeString(ENGAGEMENT_PANEL_IDENTIFIER_TAG_FIELD, panelId);
-                            identifierOutput.flush();
-
-                            // The sort chips of the header are an Elements component, whose template comes with
-                            // the other templates of the watch page, which the response does not have.
-                            // Without its template, the component is an empty space.
-                            ProtoNode subheader = ProtoNode.field(ProtoNode.message(renderer.children,
-                                            ENGAGEMENT_PANEL_HEADER_FIELD, ENGAGEMENT_PANEL_TITLE_HEADER_RENDERER_FIELD),
-                                    ENGAGEMENT_PANEL_TITLE_HEADER_SUBHEADER_FIELD);
-                            if (subheader != null) {
-                                subheader.remove();
-                            }
-
-                            // The panels of the watch page are hidden until the watch page shows them.
-                            ByteArrayOutputStream shownRenderer = new ByteArrayOutputStream();
-                            CodedOutputStream rendererOutput = CodedOutputStream.newInstance(shownRenderer);
-                            rendererOutput.writeRawBytes(ProtoNode.write(renderer.children));
-                            rendererOutput.writeEnum(ENGAGEMENT_PANEL_VISIBILITY_FIELD,
-                                    ENGAGEMENT_PANEL_VISIBILITY_EXPANDED);
-                            rendererOutput.writeByteArray(ENGAGEMENT_PANEL_IDENTIFIER_FIELD, identifier.toByteArray());
-                            rendererOutput.flush();
-
-                            ByteArrayOutputStream engagementPanel = new ByteArrayOutputStream();
-                            CodedOutputStream panelOutput = CodedOutputStream.newInstance(engagementPanel);
-                            panelOutput.writeByteArray(ENGAGEMENT_PANEL_SECTION_LIST_RENDERER_FIELD,
-                                    shownRenderer.toByteArray());
-                            panelOutput.flush();
-
-                            ByteArrayOutputStream endpoint = new ByteArrayOutputStream();
-                            CodedOutputStream endpointOutput = CodedOutputStream.newInstance(endpoint);
-                            endpointOutput.writeString(SHOW_ENGAGEMENT_PANEL_ENDPOINT_PANEL_ID_FIELD, panelId);
-                            endpointOutput.writeByteArray(SHOW_ENGAGEMENT_PANEL_ENDPOINT_PANEL_FIELD,
-                                    engagementPanel.toByteArray());
-                            endpointOutput.writeByteArray(SHOW_ENGAGEMENT_PANEL_ENDPOINT_IDENTIFIER_FIELD,
-                                    identifier.toByteArray());
-                            endpointOutput.flush();
-
-                            ByteArrayOutputStream commandBytes = new ByteArrayOutputStream();
-                            CodedOutputStream commandOutput = CodedOutputStream.newInstance(commandBytes);
-                            commandOutput.writeByteArray(SHOW_ENGAGEMENT_PANEL_ENDPOINT_FIELD, endpoint.toByteArray());
-                            commandOutput.flush();
-                            panelCommand = commandBytes.toByteArray();
-                            break;
-                        }
-                    }
-                } catch (Exception ex) {
-                    Logger.printInfo(() -> "Engagement panels request failed: " + videoId, ex);
-                }
-
-                // Without the comments panel, such as when the comments are turned off, the video is opened.
-                byte[] commandToRun = panelCommand != null ? panelCommand : watchCommand;
-                Utils.runOnMainThread(() -> CommandRouterPatch.executeCommand(commandToRun, new HashMap<>()));
+            // The token of the comments is made only from the video, the same as the token of the cards that
+            // YouTube sends, so no request is needed before the comments are loaded.
+            byte[] encodedId = ProtoNode.encodeString(COMMENTS_TOKEN_VIDEO_ID_FIELD, videoId);
+            byte[] tokenBytes = ProtoNode.encode(output -> {
+                output.writeByteArray(2, ProtoNode.encodeString(2, videoId));
+                output.writeInt32(3, 6);
+                output.writeByteArray(6, ProtoNode.encode(section -> {
+                    section.writeByteArray(4, ProtoNode.encode(comments -> {
+                        comments.writeRawBytes(encodedId);
+                        comments.writeInt32(6, 0);
+                        comments.writeInt32(15, 2);
+                    }));
+                    section.writeInt32(6, 1);
+                }));
             });
+            String token = Base64.encodeToString(tokenBytes, Base64.URL_SAFE | Base64.NO_WRAP).replace("=", "%3D");
+
+            String panelId = COMMENTS_PANEL_IDS[0];
+            // The panel is shown over the feed, which hides the panels of other surfaces.
+            byte[] identifier = ProtoNode.encode(output -> {
+                output.writeEnum(ENGAGEMENT_PANEL_IDENTIFIER_SURFACE_FIELD, ENGAGEMENT_PANEL_SURFACE_SHORTS);
+                output.writeString(ENGAGEMENT_PANEL_IDENTIFIER_TAG_FIELD, panelId);
+            });
+            byte[] title = ProtoNode.encodeMessage(1, ProtoNode.encodeMessage(1,
+                    ProtoNode.encodeString(1, COMMENTS_TITLE.toString())));
+            byte[] continuation = ProtoNode.encodeMessage(2, ProtoNode.encodeMessage(
+                    CONTINUATION_DATA_FIELD, ProtoNode.encodeString(1, token)));
+            byte[] renderer = ProtoNode.encode(output -> {
+                output.writeString(ENGAGEMENT_PANEL_PANEL_ID_FIELD, panelId);
+                output.writeByteArray(ENGAGEMENT_PANEL_HEADER_FIELD, ProtoNode.encodeMessage(
+                        ENGAGEMENT_PANEL_TITLE_HEADER_RENDERER_FIELD, title));
+                output.writeByteArray(ENGAGEMENT_PANEL_CONTENT_FIELD, ProtoNode.encodeMessage(
+                        SECTION_LIST_RENDERER_FIELD, ProtoNode.concat(continuation,
+                                ProtoNode.encodeString(SECTION_LIST_TARGET_ID_FIELD, panelId))));
+                output.writeInt32(ENGAGEMENT_PANEL_VE_TYPE_FIELD, ENGAGEMENT_PANEL_COMMENTS_VE_TYPE);
+                // The panels of the watch page are hidden until the watch page shows them.
+                output.writeEnum(ENGAGEMENT_PANEL_VISIBILITY_FIELD, ENGAGEMENT_PANEL_VISIBILITY_EXPANDED);
+                output.writeByteArray(ENGAGEMENT_PANEL_IDENTIFIER_FIELD, identifier);
+                // The panels of all the videos have the same tag, and without this field the app keeps the panel
+                // that it already has with the tag, which shows the comments of the first video.
+                output.writeBool(ENGAGEMENT_PANEL_REPLACE_FIELD, true);
+            });
+            byte[] endpoint = ProtoNode.encode(output -> {
+                output.writeString(SHOW_ENGAGEMENT_PANEL_ENDPOINT_PANEL_ID_FIELD, panelId);
+                output.writeByteArray(SHOW_ENGAGEMENT_PANEL_ENDPOINT_PANEL_FIELD, ProtoNode.encodeMessage(
+                        ENGAGEMENT_PANEL_SECTION_LIST_RENDERER_FIELD, renderer));
+                output.writeByteArray(SHOW_ENGAGEMENT_PANEL_ENDPOINT_IDENTIFIER_FIELD, identifier);
+            });
+            // The app gets the controller of the panel while the command runs.
+            openingCommentsPanel = true;
+            try {
+                CommandRouterPatch.executeCommand(ProtoNode.encodeMessage(
+                        SHOW_ENGAGEMENT_PANEL_ENDPOINT_FIELD, endpoint), new HashMap<>());
+            } finally {
+                openingCommentsPanel = false;
+            }
             return true;
         } catch (Exception ex) {
             Logger.printException(() -> "openCommentsPanel failure", ex);
@@ -2859,13 +2956,55 @@ public class FeedCardLayoutPatch {
      * @return If the panel without a surface is shown over the feed, with the comments panel that the cards opened.
      */
     public static boolean showPanelOverFeed(@Nullable String shownPanelId) {
-        if (shownPanelId == null || !(Utils.equalsAny(shownPanelId, COMMENTS_PANEL_IDS)
-                || shownPanelId.startsWith(COMMENT_REPLIES_PANEL_ID_PREFIX))) {
+        if (!isCommentsPanel(shownPanelId)) {
             return false;
         }
 
         Logger.printDebug(() -> "Showing the panel over the feed, above: " + shownPanelId);
         return true;
+    }
+
+    /**
+     * Injection point.
+     *
+     * @param controller The engagement panel controller of the surface of a panel that the app shows.
+     */
+    public static void setPanelController(Object controller) {
+        if (openingCommentsPanel) {
+            commentsPanelController = new WeakReference<>(controller);
+        }
+    }
+
+    /**
+     * Injection point.
+     * The comments panel that the cards of the watch page open is shown over the watch page, by the controller
+     * of the panels of the feed, which the back button does not close while the watch page is open.
+     *
+     * @return The engagement panel controller that shows the comments panel of the cards, or null.
+     */
+    @Nullable
+    public static Object getCommentsPanelController() {
+        return ACTION_BUTTONS ? commentsPanelController.get() : null;
+    }
+
+    /**
+     * Injection point.
+     *
+     * @param shownPanelId The panel that the controller of the comments panel of the cards shows, if any.
+     * @return If the back button closes the panel, instead of the panel of the watch page or the watch page.
+     */
+    public static boolean closeCommentsPanelOnBack(@Nullable String shownPanelId) {
+        if (!isCommentsPanel(shownPanelId)) {
+            return false;
+        }
+
+        Logger.printDebug(() -> "Closing the panel over the watch page: " + shownPanelId);
+        return true;
+    }
+
+    private static boolean isCommentsPanel(@Nullable String panelId) {
+        return panelId != null && (Utils.equalsAny(panelId, COMMENTS_PANEL_IDS)
+                || panelId.startsWith(COMMENT_REPLIES_PANEL_ID_PREFIX));
     }
 
     /**
@@ -2962,9 +3101,9 @@ public class FeedCardLayoutPatch {
     /**
      * The cards that YouTube sends to the accounts of a newer A/B test, such as the videos, the playlists,
      * the Shorts and the Premium promotion, have no padding and fill the width with the list.
-     * They get the padding and the labels of the converted cards, whatever their content type,
-     * also with the default layout, which shows them as YouTube sends them otherwise.
-     * The cards of an older A/B test already have their padding, and are not changed.
+     * They get the padding and the labels of the converted cards, whatever their content type.
+     * The cards of an older A/B test already have their padding. Every card gets the style
+     * of the converted cards, see withCardStyle() and withCardTitleAndIcons().
      *
      * @return The converted card, or null if the card is not changed.
      */
@@ -2973,6 +3112,20 @@ public class FeedCardLayoutPatch {
             throws InvalidProtocolBufferException {
         ComponentType converted = null;
         LockupModel card = model.getLockupModel();
+        ComponentType withStyle = withCardStyle(componentType, card);
+        if (withStyle != null) {
+            componentType = withStyle;
+            model = withStyle.getModel();
+            card = model.getLockupModel();
+            converted = withStyle;
+        }
+        LockupModel withTitleAndIcons = withCardTitleAndIcons(card);
+        if (withTitleAndIcons != null) {
+            card = withTitleAndIcons;
+            model = model.toBuilder().setLockupModel(card).build();
+            componentType = componentType.toBuilder().setModel(model).build();
+            converted = componentType;
+        }
         LockupViewModel lockupViewModel = card.getViewModel().getLockupViewModel();
         RendererContext rendererContext = lockupViewModel.getRendererContext();
         String label = rendererContext.getAccessibilityContext().getLabel();
@@ -2987,29 +3140,13 @@ public class FeedCardLayoutPatch {
                 }
             }
         }
-        // The card layout without buttons removes the buttons of the videos and the Shorts that YouTube
-        // sends as cards with buttons. The other cards, such as the playlists and the promotions,
-        // keep their buttons, as their menu may not have their actions.
-        if (LAYOUT == FeedCardLayout.CARDS && !isCardLabel(label) && metadata.getActionButtonsCount() > 0
-                && (contentType == LOCKUP_CONTENT_TYPE_VIDEO || contentType == LOCKUP_CONTENT_TYPE_SHORT)) {
-            boolean hasSaveButton = false;
-            for (ActionButton button : metadata.getActionButtonsList()) {
-                hasSaveButton |= button.hasAddToPlaylistButtonViewModel();
-            }
-            LockupMetadataViewModel.Builder withoutButtons = metadata.toBuilder().clearActionButtons();
-            if (hasSaveButton) {
-                ButtonViewModel menuButton = metadata.getMenuButton().getButtonViewModel();
-                withoutButtons.setMenuButton(metadata.getMenuButton().toBuilder()
-                        .setButtonViewModel(menuButton.toBuilder().setOnTap(
-                                addSaveMenuItems(menuButton.getOnTap(), lockupViewModel.getContentId()))));
-            }
-            lockupViewModel = lockupViewModel.toBuilder()
-                    .setMetadata(lockupViewModel.getMetadata().toBuilder()
-                            .setLockupMetadataViewModel(withoutButtons))
-                    .build();
-            card = card.toBuilder()
-                    .setViewModel(card.getViewModel().toBuilder().setLockupViewModel(lockupViewModel))
-                    .build();
+        // The card layout without buttons removes the buttons of the cards with buttons.
+        LockupModel withoutButtons = CARD_LAYOUT && !ACTION_BUTTONS && !isCardLabel(label)
+                ? removeActionButtons(card)
+                : null;
+        if (withoutButtons != null) {
+            card = withoutButtons;
+            lockupViewModel = card.getViewModel().getLockupViewModel();
             converted = componentType.toBuilder()
                     .setModel(model.toBuilder().setLockupModel(card))
                     .build();
@@ -3021,8 +3158,9 @@ public class FeedCardLayoutPatch {
                 label = AttributedText.parseFrom(lockupViewModel.getMetadata()
                         .getLockupMetadataViewModel().getTitle()).getContent();
             }
-            if (lockupViewModel.getInlinePlayback().getInlinePlayback().isEmpty()) {
-                label += NO_INLINE_PLAYBACK_CARD_LABEL_MARKER;
+            if (lockupViewModel.getContentType() == LOCKUP_CONTENT_TYPE_PLAYLIST
+                    || lockupViewModel.getInlinePlayback().getInlinePlayback().isEmpty()) {
+                label += NO_BACKGROUND_CARD_LABEL_MARKER;
             }
             converted = componentType.toBuilder()
                     .setModel(model.toBuilder().setLockupModel(card.toBuilder()
@@ -3035,6 +3173,132 @@ public class FeedCardLayoutPatch {
                     .build();
         }
         return converted;
+    }
+
+    /**
+     * The videos and the playlists that YouTube sends as cards get the title style of the converted cards,
+     * and the buttons of the videos get the bold icons of the converted cards, whatever style YouTube sends.
+     * The buttons are found by their type: the like and the save toggle buttons, and the comment button,
+     * which opens the comments panel. The other buttons keep their icons.
+     *
+     * @return The card with the title style and the icons, or null if the card is not changed.
+     */
+    @Nullable
+    private static LockupModel withCardTitleAndIcons(LockupModel card) {
+        LockupViewModel lockupViewModel = card.getViewModel().getLockupViewModel();
+        final int contentType = lockupViewModel.getContentType();
+        if (contentType != LOCKUP_CONTENT_TYPE_VIDEO && contentType != LOCKUP_CONTENT_TYPE_PLAYLIST) {
+            return null;
+        }
+
+        LockupMetadataViewModel metadata = lockupViewModel.getMetadata().getLockupMetadataViewModel();
+        LockupMetadataViewModel.Builder forced = metadata.toBuilder()
+                .setTitleStyle(TextStyle.newBuilder().setStyle(CARD_TITLE_STYLE));
+        if (contentType == LOCKUP_CONTENT_TYPE_VIDEO) {
+            Icons icons = getIcons();
+            for (int i = 0; i < metadata.getActionButtonsCount(); i++) {
+                ActionButton button = metadata.getActionButtons(i);
+                if (button.hasLikeButtonViewModel()) {
+                    LikeButtonViewModel like = button.getLikeButtonViewModel();
+                    forced.setActionButtons(i, button.toBuilder().setLikeButtonViewModel(like.toBuilder()
+                            .setToggleButtonViewModel(withActionIcons(like.getToggleButtonViewModel(),
+                                    icons.like, icons.liked))));
+                } else if (button.hasAddToPlaylistButtonViewModel()) {
+                    AddToPlaylistButtonViewModel save = button.getAddToPlaylistButtonViewModel();
+                    forced.setActionButtons(i, button.toBuilder().setAddToPlaylistButtonViewModel(save.toBuilder()
+                            .setToggleButtonViewModel(withActionIcons(save.getToggleButtonViewModel(),
+                                    icons.save, icons.saved))));
+                } else if (button.getButtonViewModel().getOnTap().getInnertubeCommand()
+                        .hasShowEngagementPanelEndpoint()) {
+                    forced.setActionButtons(i, button.toBuilder().setButtonViewModel(setActionIcon(
+                            button.getButtonViewModel().toBuilder(), icons.comment)));
+                }
+            }
+        }
+        LockupMetadataViewModel forcedMetadata = forced.build();
+        if (forcedMetadata.equals(metadata)) {
+            return null;
+        }
+        return card.toBuilder()
+                .setViewModel(card.getViewModel().toBuilder().setLockupViewModel(lockupViewModel.toBuilder()
+                        .setMetadata(lockupViewModel.getMetadata().toBuilder()
+                                .setLockupMetadataViewModel(forcedMetadata))))
+                .build();
+    }
+
+    /**
+     * Removes the buttons of the videos and the Shorts that YouTube sends as cards with buttons.
+     * The other cards, such as the playlists and the promotions, keep their buttons,
+     * as their menu may not have their actions.
+     *
+     * @return The card without the buttons, or null if the card is not changed.
+     */
+    @Nullable
+    private static LockupModel removeActionButtons(LockupModel card) throws InvalidProtocolBufferException {
+        LockupViewModel lockupViewModel = card.getViewModel().getLockupViewModel();
+        LockupMetadataViewModel metadata = lockupViewModel.getMetadata().getLockupMetadataViewModel();
+        final int contentType = lockupViewModel.getContentType();
+        if (metadata.getActionButtonsCount() == 0
+                || (contentType != LOCKUP_CONTENT_TYPE_VIDEO && contentType != LOCKUP_CONTENT_TYPE_SHORT)) {
+            return null;
+        }
+
+        boolean hasSaveButton = false;
+        for (ActionButton button : metadata.getActionButtonsList()) {
+            hasSaveButton |= button.hasAddToPlaylistButtonViewModel();
+        }
+        LockupMetadataViewModel.Builder withoutButtons = metadata.toBuilder().clearActionButtons();
+        if (hasSaveButton) {
+            ButtonViewModel menuButton = metadata.getMenuButton().getButtonViewModel();
+            withoutButtons.setMenuButton(metadata.getMenuButton().toBuilder()
+                    .setButtonViewModel(menuButton.toBuilder().setOnTap(
+                            addSaveMenuItems(menuButton.getOnTap(), lockupViewModel.getContentId()))));
+        }
+        return card.toBuilder()
+                .setViewModel(card.getViewModel().toBuilder().setLockupViewModel(lockupViewModel.toBuilder()
+                        .setMetadata(lockupViewModel.getMetadata().toBuilder()
+                                .setLockupMetadataViewModel(withoutButtons))))
+                .build();
+    }
+
+    /**
+     * The style of the cards that YouTube sends changes with the A/B tests of the server, which add experiments
+     * to the cards and subscriptions to the elements. Some styles are not drawn as intended by Litho, such as
+     * the blurred background at the bottom of the cards of a newer A/B test, which is drawn as a panel with
+     * rounded corners that show light arcs on the card. With the card layouts, the cards get the style of the
+     * converted cards instead, such as the search results converted to cards: only the experiments of
+     * setCardExperiments() and the theme and capabilities subscriptions, so a new style of the server does not
+     * change the cards. The default layout keeps the style of the server, with the avatar glow instead of the
+     * blurred background.
+     * The elements without the experiments of the cards, which YouTube does not show as cards, are not changed.
+     *
+     * @return The card with the style of the converted cards, or null if the card is not changed.
+     */
+    @Nullable
+    private static ComponentType withCardStyle(ComponentType componentType, LockupModel card) {
+        ElementContext context = card.getContext();
+        ElementsExperiments experiments = context.getElementsExperiments();
+        if (!experiments.hasCardLayoutExperiments() && !experiments.hasLockupExperiments()) {
+            return null;
+        }
+
+        ElementContext cardContext = setCardExperiments(context, true);
+        SubscriptionConfig config = componentType.getSubscriptionConfig();
+        SubscriptionConfig.Builder cardConfig = SubscriptionConfig.newBuilder();
+        if (config.hasThemeSubscriptionConfig()) {
+            cardConfig.setThemeSubscriptionConfig(config.getThemeSubscriptionConfig());
+        }
+        if (config.hasCapabilitiesSubscriptionConfig()) {
+            cardConfig.setCapabilitiesSubscriptionConfig(config.getCapabilitiesSubscriptionConfig());
+        }
+        if (cardContext.equals(context) && cardConfig.build().equals(config)) {
+            return null;
+        }
+        return componentType.toBuilder()
+                .setModel(componentType.getModel().toBuilder()
+                        .setLockupModel(card.toBuilder().setContext(cardContext)))
+                .setSubscriptionConfig(cardConfig)
+                .build();
     }
 
     /**
@@ -3162,15 +3426,51 @@ public class FeedCardLayoutPatch {
 
     /**
      * Icon button without a background.
+     *
+     * @param actionButton If it is an action button of a card, such as the like button, see setActionIcon().
      */
-    private static ButtonViewModel button(String iconName, String accessibilityText, InnertubeCommandHolder onTap) {
-        return ButtonViewModel.newBuilder()
-                .setIconName(iconName)
+    private static ButtonViewModel button(String iconName, String accessibilityText, InnertubeCommandHolder onTap,
+                                          boolean actionButton) {
+        ButtonViewModel.Builder button = ButtonViewModel.newBuilder()
                 .setAccessibilityText(accessibilityText)
                 .setOnTap(onTap)
                 .setStyle(BUTTON_STYLE_MONO)
-                .setType(BUTTON_TYPE_TEXT)
-                .setButtonSize(BUTTON_SIZE_COMPACT)
+                .setType(BUTTON_TYPE_TEXT);
+        if (actionButton) {
+            setActionIcon(button, iconName);
+        } else {
+            button.setIconName(iconName).setButtonSize(BUTTON_SIZE_COMPACT);
+        }
+        return button.build();
+    }
+
+    /**
+     * Sets the icon of an action button of a card. The bold icons have the size and the icon style
+     * of the action buttons of the cards sent by YouTube, which draw them larger.
+     */
+    private static ButtonViewModel.Builder setActionIcon(ButtonViewModel.Builder button, String iconName) {
+        button.setIconName(iconName);
+        if (getIcons().bold) {
+            button.setButtonSize(ACTION_BUTTON_SIZE).setIconStyle(ACTION_BUTTON_ICON_STYLE);
+        } else {
+            button.setButtonSize(BUTTON_SIZE_COMPACT).clearIconStyle();
+        }
+        return button;
+    }
+
+    /**
+     * Sets the icons of a toggle button of a card, such as the like button.
+     */
+    private static ToggleButtonViewModelHolder withActionIcons(ToggleButtonViewModelHolder holder,
+                                                               String iconName, String toggledIconName) {
+        ToggleButtonViewModel toggle = holder.getToggleButtonViewModel();
+        return holder.toBuilder().setToggleButtonViewModel(toggle.toBuilder()
+                        .setDefaultButtonViewModel(toggle.getDefaultButtonViewModel().toBuilder()
+                                .setButtonViewModel(setActionIcon(toggle.getDefaultButtonViewModel()
+                                        .getButtonViewModel().toBuilder(), iconName)))
+                        .setToggledButtonViewModel(toggle.getToggledButtonViewModel().toBuilder()
+                                .setButtonViewModel(setActionIcon(toggle.getToggledButtonViewModel()
+                                        .getButtonViewModel().toBuilder(), toggledIconName))))
                 .build();
     }
 
@@ -3206,24 +3506,39 @@ public class FeedCardLayoutPatch {
      * of the cards. The converted elements would get the experiments meant for the other layout, so they have
      * only the experiments of the style of the cards, which the cards turn on and the classic layout turns off.
      * Every other experiment of the cards is left out, also the ones that the server adds later.
+     * The cards have a gray background, or with the layouts with the avatar glow a background that fades
+     * from the colors of the avatar of the channel into the card.
      */
     private static ElementContext setCardExperiments(ElementContext context, boolean enabled) {
+        ElementsExperiments.Builder experiments = context.getElementsExperiments().toBuilder()
+                .clearCardLayoutExperiments()
+                .clearLockupExperiments()
+                .clearLockupMetadataExperiments();
+        if (enabled) {
+            if (AVATAR_GLOW) {
+                experiments.setCardLayoutExperiments(CardLayoutExperiments.newBuilder()
+                        .setEnableColorSampledBackground(true)
+                        .setEnableMetadataBackground(true));
+            } else {
+                experiments.setLockupExperiments(LockupExperiments.newBuilder().setEnableCardStyle(true));
+            }
+        }
         return context.toBuilder()
-                .setElementsExperiments(context.getElementsExperiments().toBuilder()
-                        .setCardLayoutExperiments(CardLayoutExperiments.newBuilder()
-                                .setEnableColorSampledBackground(enabled)
-                                .setEnableMetadataBackground(enabled))
-                        .clearLockupExperiments()
-                        .clearLockupMetadataExperiments())
+                .setElementsExperiments(experiments)
                 .build();
     }
 
     private static boolean isTemplate(String uri, String template) {
-        if (!uri.startsWith(template)) {
+        // The extension is ".eml" or ".e", and the name of a variant continues after it, such as ".e-js".
+        final int extensionEnd = template.lastIndexOf(".e") + 2;
+        if (!uri.startsWith(template.substring(0, extensionEnd))) {
             return false;
         }
-        final int hashStart = uri.indexOf('|', template.length());
-        return hashStart == template.length() || (hashStart > 0
-                && TEMPLATE_SUFFIX_PATTERN.matcher(uri.substring(template.length(), hashStart)).matches());
+        final int variantStart = uri.startsWith("ml", extensionEnd) ? extensionEnd + 2 : extensionEnd;
+        String variant = template.substring(extensionEnd);
+        final int suffixStart = variantStart + variant.length();
+        final int hashStart = uri.indexOf('|', variantStart);
+        return hashStart >= suffixStart && uri.startsWith(variant, variantStart)
+                && TEMPLATE_SUFFIX_PATTERN.matcher(uri.substring(suffixStart, hashStart)).matches();
     }
 }

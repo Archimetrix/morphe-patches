@@ -18,18 +18,21 @@ import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.support.v7.widget.RecyclerView;
 import android.util.SparseArray;
 import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.ViewOutlineProvider;
 import android.view.ViewStub;
 import android.view.WindowInsets;
@@ -37,8 +40,8 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.ChecksSdkIntAtLeast;
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 
 import com.google.android.apps.youtube.app.application.Shell_SettingsActivity;
 import com.google.protobuf.ExtensionRegistryLite;
@@ -68,6 +71,7 @@ import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.settings.Setting;
 import app.morphe.extension.shared.settings.StringSetting;
 import app.morphe.extension.shared.ui.Dim;
+import app.morphe.extension.shared.ui.glass.GlassBackdrop;
 import app.morphe.extension.shared.innertube.GuideResponseOuterClass.Accessibility;
 import app.morphe.extension.shared.innertube.GuideResponseOuterClass.AccessibilityData;
 import app.morphe.extension.shared.innertube.GuideResponseOuterClass.BrowseEndpoint;
@@ -112,6 +116,7 @@ public final class NavigationBarPatch {
             put(NavigationBar.NavigationButton.NOTIFICATIONS, Settings.HIDE_NOTIFICATIONS_BUTTON.get());
             put(NavigationBar.NavigationButton.SHORTS, Settings.HIDE_SHORTS_BUTTON.get());
             put(NavigationBar.NavigationButton.SUBSCRIPTIONS, Settings.HIDE_SUBSCRIPTIONS_BUTTON.get());
+            put(NavigationBar.NavigationButton.LIBRARY, Settings.HIDE_YOU_BUTTON.get());
         }
     };
 
@@ -138,6 +143,18 @@ public final class NavigationBarPatch {
         @Override
         public List<Setting<?>> getParentSettings() {
             return List.of(Settings.HIDE_NAVIGATION_BAR, Settings.SWAP_CREATE_WITH_NOTIFICATIONS_BUTTON);
+        }
+    }
+
+    public static final class YouButtonAccountSwitcherAvailability implements Setting.Availability {
+        @Override
+        public boolean isAvailable() {
+            return !Settings.HIDE_NAVIGATION_BAR.get() && !Settings.HIDE_YOU_BUTTON.get();
+        }
+
+        @Override
+        public List<Setting<?>> getParentSettings() {
+            return List.of(Settings.HIDE_NAVIGATION_BAR, Settings.HIDE_YOU_BUTTON);
         }
     }
 
@@ -949,26 +966,195 @@ public final class NavigationBarPatch {
     }
 
     /**
+     * The room for the navigation bar the app gave each pane on the side of a two pane page.
+     */
+    private static final Map<View, Integer> sidePaneRooms = new WeakHashMap<>();
+
+    /**
      * Injection point.
      * <p>
-     * The blurred background of the navigation bar draws a copy of the watch layout, so the player
-     * surface is drawn twice in every frame, at two positions. Android 12 and 13 send the two
-     * positions to the surface from two threads at the same time, and the app crashes while
-     * the player moves, such as when it is slowly dragged down to the miniplayer
-     * (<a href="https://github.com/MorpheApp/morphe-patches/pull/3684#issuecomment-6322984709">...</a>).
-     * With {@link NavigationBarStyle#TRANSPARENT} and {@link NavigationBarStyle#OPAQUE} the copy
-     * is not drawn either, so the bar keeps its translucent color, without the blur.
+     * On a page with two panes, such as the subscriptions on a tablet, the pane on the side is given
+     * the room for the navigation bar as bottom padding, so its list ends above the bar, and the room
+     * beside the bar is left empty (<a href="https://github.com/MorpheApp/morphe-patches/issues/5911">...</a>).
+     * With the pages laid out behind the navigation bar, the room is given to the list instead,
+     * which draws into its padding, as the feed beside it. The list is created later, and the app
+     * also sets the padding when the room changes, so the room is moved whenever the pane is laid out.
+     *
+     * @return The bottom padding of the pane.
+     */
+    public static int getSidePaneBottomPadding(@Nullable View pane, int room) {
+        if (!translucentNavigationBarBackgroundForced || pane == null) {
+            return room;
+        }
+        try {
+            if (sidePaneRooms.put(pane, room) == null) {
+                // A padding set while the pane is laid out is only used in the next layout, so it is set right after.
+                pane.addOnLayoutChangeListener((view, left, top, right, bottom,
+                                                oldLeft, oldTop, oldRight, oldBottom) -> view.post(() -> {
+                    try {
+                        moveSidePaneRoom(view);
+                    } catch (Exception ex) {
+                        Logger.printException(() -> "moveSidePaneRoom failure", ex);
+                    }
+                }));
+            }
+            moveSidePaneRoom(pane);
+            return 0;
+        } catch (Exception ex) {
+            Logger.printException(() -> "getSidePaneBottomPadding failure", ex);
+            return room;
+        }
+    }
+
+    private static void moveSidePaneRoom(View pane) {
+        // The app also sets the padding of the pane when the room changes.
+        final int padding = pane.getPaddingBottom();
+        if (padding != 0) {
+            sidePaneRooms.put(pane, padding);
+            pane.setPadding(pane.getPaddingLeft(), pane.getPaddingTop(), pane.getPaddingRight(), 0);
+        }
+
+        Integer room = sidePaneRooms.get(pane);
+        RecyclerView list = findSidePaneList(pane);
+        if (room != null && list != null && list.getPaddingBottom() != room) {
+            list.setClipToPadding(false);
+            list.setPadding(list.getPaddingLeft(), list.getPaddingTop(), list.getPaddingRight(), room);
+        }
+    }
+
+    /**
+     * @return The list of a pane on the side of a two pane page.
+     */
+    @Nullable
+    private static RecyclerView findSidePaneList(View view) {
+        if (view instanceof RecyclerView list) {
+            return list;
+        }
+        if (view instanceof ViewGroup group) {
+            for (int i = 0, count = group.getChildCount(); i < count; i++) {
+                RecyclerView list = findSidePaneList(group.getChildAt(i));
+                if (list != null) {
+                    return list;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The blurred background of the navigation bar draws a copy of the watch layout. Android 12 and 13
+     * crash if the player surface is drawn there too, as the two positions of the surface are sent to it
+     * from two threads at the same time while the player moves
+     * (<a href="https://github.com/MorpheApp/morphe-patches/pull/3684#issuecomment-6322984709">...</a>),
+     * so the copy is drawn without the surface ({@link #drawNavigationBarBlurSource(View, Canvas)}).
+     */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.S)
+    private static final boolean BLUR_WITHOUT_SURFACES = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+
+    /**
+     * The navigation bar, which draws the blur again when the copied views change. Android 12 and 13 only.
+     */
+    private static WeakReference<View> blurNavigationBarRef = new WeakReference<>(null);
+
+    /**
+     * The view the blur is a copy of. Android 12 and 13 only.
+     */
+    private static WeakReference<View> blurSourceRef = new WeakReference<>(null);
+
+    /**
+     * Injection point.
+     * <p>
+     * With {@link NavigationBarStyle#TRANSPARENT} and {@link NavigationBarStyle#OPAQUE} the copy of the
+     * watch layout is not drawn, so the bar keeps its translucent color, without the blur. On Android 12
+     * and 13 it is also left out while the player slides or covers the bar, where it can still crash the app,
+     * and while another backdrop is recording the window so the blur node of the bar is not recorded empty.
      *
      * @param hardwareAccelerated If the canvas is hardware accelerated, which the blur is drawn for.
      */
     public static boolean useNavigationBarBlur(boolean hardwareAccelerated) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            return false;
+        return hardwareAccelerated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && !(translucentNavigationBarBackgroundForced
+                && (NAVIGATION_BAR_STYLE == NavigationBarStyle.TRANSPARENT
+                || NAVIGATION_BAR_STYLE == NavigationBarStyle.OPAQUE))
+                && !(BLUR_WITHOUT_SURFACES && (isPlayerMovingOrCoveringBar() || GlassBackdrop.isRecording()));
+    }
+
+    private static boolean isPlayerMovingOrCoveringBar() {
+        PlayerType type = PlayerType.getCurrent();
+        return !type.isNoneHiddenOrMinimized() && type != PlayerType.INLINE_MINIMAL;
+    }
+
+    /**
+     * Injection point.
+     * <p>
+     * Draws the watch layout into the blurred background of the navigation bar. On Android 12 and 13
+     * it is drawn without the videos ({@link GlassBackdrop#drawWithoutSurfaceViews(Canvas, View)}).
+     * The views around the player are then copied instead of referenced, so the bar is drawn again
+     * when they change ({@link BlurSourceWatcher}).
+     */
+    public static void drawNavigationBarBlurSource(View source, Canvas canvas) {
+        if (!BLUR_WITHOUT_SURFACES) {
+            source.draw(canvas);
+            return;
         }
 
-        return hardwareAccelerated && !(translucentNavigationBarBackgroundForced
-                && (NAVIGATION_BAR_STYLE == NavigationBarStyle.TRANSPARENT
-                || NAVIGATION_BAR_STYLE == NavigationBarStyle.OPAQUE));
+        try {
+            // The watch layout holds glass views that draw a blurred copy of the page.
+            // Inside such a copy, the blur of the bar is left out.
+            if (GlassBackdrop.isRecording()) return;
+
+            if (blurSourceRef.get() != source) {
+                blurSourceRef = new WeakReference<>(source);
+                source.getViewTreeObserver().addOnPreDrawListener(new BlurSourceWatcher(source));
+            }
+            GlassBackdrop.drawWithoutSurfaceViews(canvas, source);
+        } catch (Exception ex) {
+            Logger.printException(() -> "drawNavigationBarBlurSource failure", ex);
+        }
+    }
+
+    /**
+     * Draws the navigation bar again when the views copied into its blur change, or when the blur
+     * was left out while the player moved. Android 12 and 13 only.
+     */
+    @RequiresApi(Build.VERSION_CODES.S)
+    private static final class BlurSourceWatcher implements ViewTreeObserver.OnPreDrawListener {
+        private final WeakReference<View> sourceRef;
+        private boolean blurDrawn;
+        private int drawnStateHash;
+
+        BlurSourceWatcher(View source) {
+            sourceRef = new WeakReference<>(source);
+        }
+
+        @Override
+        public boolean onPreDraw() {
+            try {
+                View source = sourceRef.get();
+                if (source == null) return true;
+                if (blurSourceRef.get() != source) {
+                    source.getViewTreeObserver().removeOnPreDrawListener(this);
+                    return true;
+                }
+
+                View navigationBar = blurNavigationBarRef.get();
+                if (navigationBar == null || !navigationBar.isShown() || isPlayerMovingOrCoveringBar()) {
+                    blurDrawn = false;
+                    return true;
+                }
+
+                final int hash = GlassBackdrop.copiedStateHash(source);
+                if (!blurDrawn || hash != drawnStateHash) {
+                    blurDrawn = true;
+                    drawnStateHash = hash;
+                    navigationBar.invalidate();
+                }
+            } catch (Exception ex) {
+                Logger.printException(() -> "BlurSourceWatcher onPreDraw failure", ex);
+            }
+            return true;
+        }
     }
 
     public static int getKeyboardMargin(int original) {
@@ -1224,6 +1410,9 @@ public final class NavigationBarPatch {
      * Called whenever the navigation bar is measured.
      */
     public static int getNavigationBarHeightMeasureSpec(View navigationBar, int heightMeasureSpec) {
+        if (BLUR_WITHOUT_SURFACES && blurNavigationBarRef.get() != navigationBar) {
+            blurNavigationBarRef = new WeakReference<>(navigationBar);
+        }
         return YouTubeGlassNavigationBar.getHeightMeasureSpec(navigationBar, heightMeasureSpec);
     }
 
@@ -1305,7 +1494,8 @@ public final class NavigationBarPatch {
     private static volatile WeakReference<View> settingsTabRef = new WeakReference<>(null);
 
     // 'You' button account switcher
-    private static final boolean YOU_BUTTON_ACCOUNT_SWITCHER = Settings.YOU_BUTTON_ACCOUNT_SWITCHER.get();
+    private static final boolean YOU_BUTTON_ACCOUNT_SWITCHER = Settings.YOU_BUTTON_ACCOUNT_SWITCHER.get()
+            && Settings.YOU_BUTTON_ACCOUNT_SWITCHER.isAvailable();
 
     /**
      * The server rejects the request of versions before 21.35 for the content of the lite account
@@ -1711,7 +1901,7 @@ public final class NavigationBarPatch {
             }
 
             if (SHOW_WATCH_LATER_BUTTON) {
-                String label = str("morphe_watch_later_navigation_label");
+                String label = str("morphe_watch_later");
                 byte[] watchLaterRenderer = renderer.toBuilder()
                         .setPivotIdentifier(WATCH_LATER_PIVOT_IDENTIFIER)
                         .setNavigationEndpoint(NavigationEndpoint.newBuilder()
@@ -1789,7 +1979,7 @@ public final class NavigationBarPatch {
                                         .setBrowseEndpoint(BrowseEndpoint.newBuilder().setBrowseId(WATCH_LATER_BROWSE_ID))
                                         .build().toByteString())
                                 .setAccessibility(Title.newBuilder()
-                                        .setRuns(Runs.newBuilder().setText(str("morphe_watch_later_navigation_label"))))
+                                        .setRuns(Runs.newBuilder().setText(str("morphe_watch_later"))))
                                 // The Cairo icon has no drawable in some app versions.
                                 .setIcon(Icon.newBuilder().setYtIconType(YTIconType.WATCH_LATER)
                                         .build().toByteString())
@@ -1870,6 +2060,8 @@ public final class NavigationBarPatch {
     private static final boolean HIDE_TOOLBAR_NOTIFICATION_BUTTON = Settings.HIDE_TOOLBAR_NOTIFICATION_BUTTON.get();
 
     private static final boolean HIDE_TOOLBAR_SEARCH_BUTTON = Settings.HIDE_TOOLBAR_SEARCH_BUTTON.get();
+
+    private static final boolean WIDE_SEARCHBAR_ENABLED = Settings.SEARCHBAR_TYPE.get().isEnabled();
 
     private static final boolean HIDE_TOOLBAR_MICROPHONE_BUTTON = Settings.HIDE_TOOLBAR_MICROPHONE_BUTTON.get();
 
@@ -2131,7 +2323,7 @@ public final class NavigationBarPatch {
     /**
      * Injection point.
      */
-    public static void setSettingsController(@NonNull SettingsController settingsController) {
+    public static void setSettingsController(SettingsController settingsController) {
         if (SHOW_TOOLBAR_SETTINGS_BUTTON || SHOW_SETTINGS_BUTTON) {
             settingsControllerRef = new WeakReference<>(settingsController);
         }
@@ -2278,9 +2470,12 @@ public final class NavigationBarPatch {
                     boolean isNotification = Utils.equalsAny(iconName, NOTIFICATION_BUTTON_ENUMS);
                     boolean isSearch = NavigationBar.NavigationButton.SEARCH.ytEnumNames.contains(iconName);
 
+                    // The wide search bar opens the search with a click on this button, which is hidden
+                    // by its view. Without the button the search is opened with an intent, and then
+                    // the back arrow of the search does nothing.
                     if ((HIDE_TOOLBAR_CREATE_BUTTON && isCreate) ||
                             (HIDE_TOOLBAR_NOTIFICATION_BUTTON && isNotification) ||
-                            (HIDE_TOOLBAR_SEARCH_BUTTON && isSearch)) {
+                            (HIDE_TOOLBAR_SEARCH_BUTTON && isSearch && !WIDE_SEARCHBAR_ENABLED)) {
                         rawButtonList.remove(i);
                     }
                 }

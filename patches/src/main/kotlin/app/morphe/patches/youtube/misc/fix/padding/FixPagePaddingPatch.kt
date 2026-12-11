@@ -10,13 +10,14 @@ package app.morphe.patches.youtube.misc.fix.padding
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.patch.patch
+import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.matchAllMethodIndicesForEach
 import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
+import app.morphe.patches.youtube.misc.navigation.SearchResultsFragmentOnCreateViewFingerprint
 import app.morphe.patches.youtube.misc.playservice.is_21_07_or_greater
 import app.morphe.patches.youtube.misc.playservice.is_21_46_or_greater
 import app.morphe.patches.youtube.misc.playservice.versionCheckPatch
 import app.morphe.patches.youtube.shared.Constants.COMPATIBILITY_YOUTUBE
-import app.morphe.util.addInstructionsAtControlFlowLabel
 import app.morphe.util.indexOfFirstInstructionReversedOrThrow
 import app.morphe.util.insertLiteralOverride
 import com.android.tools.smali.dexlib2.Opcode
@@ -39,11 +40,13 @@ internal val fixPagePaddingPatch = patch(
 
     execute {
         if (is_21_07_or_greater) {
-            listOf(
-                IncognitoSearchPaddingFeatureFlagFingerprint,
-                KeyboardHidesNavigationBarFeatureFlagFingerprint
-            ).forEach { fingerprint ->
-                fingerprint.matchAllMethodIndicesForEach(requireMatches = false) { index ->
+            buildList {
+                // The incognito search flag is gone in 21.46.
+                if (!is_21_46_or_greater)
+                    add(IncognitoSearchPaddingFeatureFlagFingerprint)
+                add(KeyboardHidesNavigationBarFeatureFlagFingerprint)
+            }.forEach { fingerprint ->
+                fingerprint.matchAllMethodIndicesForEach { index ->
                     insertLiteralOverride(index, false)
                 }
             }
@@ -62,7 +65,7 @@ internal val fixPagePaddingPatch = patch(
                     addInstructions(
                         heightIndex + 1,
                         """
-                            invoke-static/range { v$heightRegister .. v$heightRegister }, $EXTENSION_CLASS->getKeyboardMargin(I)I
+                            invoke-static { v$heightRegister }, $EXTENSION_CLASS->getKeyboardMargin(I)I
                             move-result v$heightRegister
                         """
                     )
@@ -83,7 +86,7 @@ internal val fixPagePaddingPatch = patch(
                         insetIndex + 1,
                         """
                             if-eqz v$keyboardRegister, :keyboard_hidden
-                            invoke-static/range { v$marginRegister .. v$marginRegister }, $EXTENSION_CLASS->getKeyboardMargin(I)I
+                            invoke-static { v$marginRegister }, $EXTENSION_CLASS->getKeyboardMargin(I)I
                             move-result v$marginRegister
                             :keyboard_hidden
                             nop
@@ -93,7 +96,10 @@ internal val fixPagePaddingPatch = patch(
             }
         }
 
-        listOf(FeedListPaddingFingerprint, BrowseListBottomPaddingFingerprint).forEach {
+        listOf(
+            FeedListPaddingFingerprint,
+            SearchResultsListBottomPaddingFingerprint(SearchResultsFragmentOnCreateViewFingerprint.originalClassDef.type)
+        ).forEach {
             it.method.apply {
                 val index = it.instructionMatches.last().index
                 val paddingInstruction = getInstruction<FiveRegisterInstruction>(index)

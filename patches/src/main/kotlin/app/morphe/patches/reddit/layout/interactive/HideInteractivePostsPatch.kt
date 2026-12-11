@@ -7,7 +7,6 @@
 
 package app.morphe.patches.reddit.layout.interactive
 
-import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.mutableClassDefBy
@@ -68,18 +67,13 @@ val hideInteractivePostsPatch = patch(
         if (is_2026_24_0_or_greater) {
             CustomPostFeedElementConstructorFingerprint.let {
                 // The base class of all feed elements has a public link id method.
-                Fingerprint(
-                    definingClass = it.originalClassDef.superclass!!,
-                    name = "getLinkId",
-                    parameters = listOf(),
-                    returnType = "Ljava/lang/String;"
-                ).classDef.interfaces.add(FEED_ELEMENT_INTERFACE)
+                FeedElementGetLinkIdFingerprint.classDef.interfaces.add(FEED_ELEMENT_INTERFACE)
 
                 it.method.apply {
                     findInstructionIndicesReversedOrThrow(Opcode.RETURN_VOID).forEach { returnIndex ->
                         addInstruction(
                             returnIndex,
-                            "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->" +
+                            "invoke-static { p0 }, $EXTENSION_CLASS->" +
                                     "setCustomPost($FEED_ELEMENT_INTERFACE)V"
                         )
                     }
@@ -90,7 +84,7 @@ val hideInteractivePostsPatch = patch(
             FeedElementProcessorFingerprint.method.addInstructions(
                 0,
                 """
-                    invoke-static/range { p1 .. p2 }, $EXTENSION_CLASS->filterFeedElements(Ljava/lang/Object;Ljava/util/List;)Ljava/util/List;
+                    invoke-static { p1, p2 }, $EXTENSION_CLASS->filterFeedElements(Ljava/lang/Object;Ljava/util/List;)Ljava/util/List;
                     move-result-object p2
                 """
             )

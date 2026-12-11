@@ -12,7 +12,6 @@ package app.morphe.extension.youtube.patches.playback.quality;
 
 import static app.morphe.extension.shared.StringRef.str;
 
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.google.protobuf.MessageLite;
@@ -53,6 +52,12 @@ public class RememberVideoQualityPatch {
      * 'Advanced' video quality setting, used when the user selects a quality from the quality menu.
      */
     private static final int VIDEO_QUALITY_SETTING_ADVANCED_MENU = 3;
+
+    /**
+     * How the offline copies that YouTube saved by itself, not downloaded by the user, were saved.
+     */
+    private static final String OFFLINE_VIDEO_ORIGIN_AUTO = "AUTO_OFFLINE";
+    private static final String OFFLINE_VIDEO_ORIGIN_EMERGENCY_BUFFER = "EMERGENCY_BUFFER";
 
     /**
      * ID of the regular video whose quality was selected by the user, and the resolution selected.
@@ -445,7 +450,7 @@ public class RememberVideoQualityPatch {
     private static void logQualityDecision(Logger.LogMessage message) {
         Logger.printDebug(() -> {
             final String text = message.buildMessageString();
-            if (text.equals(lastQualityDecisionLog)) return null;
+            if (text == null || text.equals(lastQualityDecisionLog)) return null;
             lastQualityDecisionLog = text;
             return text;
         });
@@ -454,7 +459,7 @@ public class RememberVideoQualityPatch {
     /**
      * Injection point.
      */
-    public static List<FormatInterface> setVideoFormats(@NonNull String videoId, @NonNull List<FormatInterface> adaptiveFormats) {
+    public static List<FormatInterface> setVideoFormats(String videoId, List<FormatInterface> adaptiveFormats) {
         try {
             final Map<Integer, String> codecs = new HashMap<>();
             final List<int[]> sizes = new ArrayList<>();
@@ -610,18 +615,23 @@ public class RememberVideoQualityPatch {
         qualitySetting.save(qualityResolution);
 
         if (Settings.REMEMBER_VIDEO_QUALITY_LAST_SELECTED_TOAST.get()) {
-            final String toastStringId;
-            if (shortPlayerOpen && isMobile) {
-                toastStringId = "morphe_remember_video_quality_toast_shorts_mobile";
-            } else if (shortPlayerOpen) {
-                toastStringId = "morphe_remember_video_quality_toast_shorts_wifi";
-            } else if (isMobile) {
-                toastStringId = "morphe_remember_video_quality_toast_mobile";
-            } else {
-                toastStringId = "morphe_remember_video_quality_toast_wifi";
-            }
+            final String toastStringId = getToastStringId(shortPlayerOpen, isMobile);
             Utils.showSnackbarShort(str(toastStringId, qualityResolution + "p"));
         }
+    }
+
+    private static String getToastStringId(boolean shortPlayerOpen, boolean isMobile) {
+        final String toastStringId;
+        if (shortPlayerOpen && isMobile) {
+            toastStringId = "morphe_remember_video_quality_toast_shorts_mobile";
+        } else if (shortPlayerOpen) {
+            toastStringId = "morphe_remember_video_quality_toast_shorts_wifi";
+        } else if (isMobile) {
+            toastStringId = "morphe_remember_video_quality_toast_mobile";
+        } else {
+            toastStringId = "morphe_remember_video_quality_toast_wifi";
+        }
+        return toastStringId;
     }
 
     /**
@@ -1027,6 +1037,34 @@ public class RememberVideoQualityPatch {
      */
     public static boolean useAdvancedVideoQualitySetting() {
         return isDefaultQualitySet();
+    }
+
+    /**
+     * Injection point.
+     * <p>
+     * When a video loaded online has an offline copy, the player plays only the streams of the copy,
+     * so the quality menu has only the quality of the copy and the default quality is not used.
+     * YouTube also saves offline copies by itself, without the user downloading the video,
+     * such as some Shorts that then play with only one quality.
+     *
+     * @param origin How the offline copy of the video was saved.
+     * @return If the offline copy is not used for the video loaded online.
+     */
+    public static boolean ignoreOfflineVideo(@Nullable Enum<?> origin) {
+        try {
+            if (origin == null) {
+                return false;
+            }
+            final String name = origin.name();
+            final boolean ignore = OFFLINE_VIDEO_ORIGIN_AUTO.equals(name)
+                    || OFFLINE_VIDEO_ORIGIN_EMERGENCY_BUFFER.equals(name);
+            Logger.printDebug(() -> "Offline copy of the video loaded, saved as: " + name
+                    + (ignore ? ", not used" : ""));
+            return ignore;
+        } catch (Exception ex) {
+            Logger.printException(() -> "ignoreOfflineVideo failure", ex);
+            return false;
+        }
     }
 
     /**

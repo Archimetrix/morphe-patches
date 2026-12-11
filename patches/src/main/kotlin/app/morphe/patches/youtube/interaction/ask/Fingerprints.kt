@@ -161,7 +161,8 @@ internal object MenuRowBindFingerprint : Fingerprint(
             location = MatchAfterImmediately()
         ),
         opcode(opcode = Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
-        opcode(opcode = Opcode.CHECK_CAST, location = MatchAfterImmediately()),
+        // 21.49+ checks the type before the cast.
+        opcode(opcode = Opcode.CHECK_CAST, location = MatchAfterWithin(3)),
         // Newer app versions check the icons after the cast.
         opcode(opcode = Opcode.IPUT, location = MatchAfterWithin(8)),
         opcode(opcode = Opcode.IPUT, location = MatchAfterImmediately())
@@ -233,4 +234,15 @@ internal object LithoButtonCommandFingerprint : Fingerprint(
             returnType = "V"
         )
     )
+)
+
+/**
+ * Processes the framework updates of a response ([ElementsFrameworkUpdatesReaderFingerprint]).
+ * Takes the account of the response, which the processor does not use for Elements resources.
+ */
+internal object ElementsFrameworkUpdatesProcessFingerprint : Fingerprint(
+    classFingerprint = ElementsFrameworkUpdatesFingerprint,
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "V",
+    parameters = { listOf("L", ElementsFrameworkUpdatesReaderFingerprint.originalMethod.parameterTypes.first()) }
 )

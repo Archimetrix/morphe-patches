@@ -7,23 +7,17 @@
 
 package app.morphe.patches.reddit.misc.settings
 
-import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.listDecodableFiles
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceXml
-import app.morphe.patcher.string
+import app.morphe.patcher.util.addMethod
 import app.morphe.patcher.util.addPatchInterface
-import app.morphe.patcher.util.cloneParameters
-import app.morphe.patcher.util.findFreeRegister
-import app.morphe.patcher.util.p0Register
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
-import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import app.morphe.patcher.util.registersUsed
 import app.morphe.patcher.util.returnEarly
 import app.morphe.patches.all.misc.crashlog.crashLogPatch
@@ -42,19 +36,18 @@ import app.morphe.patches.reddit.misc.version.is_2026_14_0_or_greater
 import app.morphe.patches.reddit.misc.version.is_2026_25_0_or_greater
 import app.morphe.patches.reddit.misc.version.is_2026_30_0_or_greater
 import app.morphe.patches.reddit.misc.version.is_2026_40_0_or_greater
+import app.morphe.patches.reddit.misc.version.is_2026_46_0_or_greater
 import app.morphe.patches.reddit.misc.version.versionCheckPatch
 import app.morphe.patches.reddit.shared.Constants.COMPATIBILITY_REDDIT
 import app.morphe.patches.shared.misc.announcements.patchesUpdateNoticePatch
-import app.morphe.patches.shared.misc.bridge.addBridge
 import app.morphe.patches.shared.misc.checks.experimentalAppNoticePatch
+import app.morphe.patches.shared.misc.settings.settingsSearchResources
 import app.morphe.util.ResourceGroup
 import app.morphe.util.copyResources
 import com.android.tools.smali.dexlib2.AccessFlags
-import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.util.MethodUtil
 
 internal const val EXTENSION_CLASS =
@@ -78,6 +71,11 @@ private const val MORPHE_SETTING_ROW_ORDER = -1000
  * Packed size of a 20dp icon, the size of the Reddit settings icons (width shl 32 or height).
  */
 private const val SETTING_ICON_SIZE = "0x1400000014L"
+
+/**
+ * Mask that clears bit 6, the header parameter, in the defaults mask of the settings list composable.
+ */
+private const val SETTINGS_LIST_HEADER_NOT_DEFAULT_MASK = "-0x41"
 
 val settingsPatch = patch(
     description = "Applies mandatory patches to implement Morphe settings into the application."
@@ -108,10 +106,13 @@ val settingsPatch = patch(
                     "settings",
                     ResourceGroup("drawable",
                         "morphe_ic_dialog_alert.xml",
+                        "morphe_settings_about.xml",
+                        "morphe_settings_about_bold.xml",
                         "morphe_settings_custom_checkmark.xml",
                         "morphe_settings_custom_checkmark_bold.xml",
                         "morphe_settings_icon_reddit.xml"
-                    )
+                    ),
+                    *settingsSearchResources
                 )
             }
         }
@@ -137,7 +138,13 @@ val settingsPatch = patch(
         // Disable Play Store updates allows downgrading, but older app data can cause app crashes and other problems.
         RedditActivityOnCreateFingerprint.method.addInstruction(
             0,
-            "invoke-static/range { p0 .. p0 }, $APP_DOWNGRADE_EXTENSION_CLASS->showDowngradeNoticeIfNeeded(Landroid/app/Activity;)V"
+            "invoke-static { p0 }, $APP_DOWNGRADE_EXTENSION_CLASS->showDowngradeNoticeIfNeeded(Landroid/app/Activity;)V"
+        )
+
+        // The Morphe settings open on the activity in front, as the last created activity can be closed.
+        RedditActivityOnCreateFingerprint.method.addInstruction(
+            0,
+            "invoke-static { p0 }, $EXTENSION_CLASS->onMainActivityCreated(Landroid/app/Activity;)V"
         )
 
         // Turn off Google Play in app update prompt.
@@ -215,14 +222,12 @@ val settingsPatch = patch(
             StartUrlActivityFingerprint.let {
                 val index = it.instructionMatches.last().index
                 it.method.apply {
-                    val p0Register = p0Register
-                    val free = findFreeRegister(index, p0Register + 1, p0Register + 2)
-                    addInstructionsWithLabels(
+                    addInstructions(
                         index,
                         """
                             invoke-static { p1, p2 }, $EXTENSION_CLASS->openMorpheSettings(Landroid/app/Activity;Landroid/net/Uri;)Z
-                            move-result v$free
-                            if-eqz v$free, :ignore
+                            move-result t0
+                            if-eqz t0, :ignore
                             return-void
                             :ignore
                             nop
@@ -270,44 +275,24 @@ val settingsPatch = patch(
         }
 
         PreferenceDestinationLegacyFingerprint.let {
-            // Fragment.requireActivity()
-            val getActivityMethod = Fingerprint(
-                accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
-                returnType = RedditActivityFingerprint.originalClassDef.type,
-                parameters = listOf(),
-                filters = listOf(
-                    string(" not attached to an activity.")
-                )
-            ).method
+            val getActivityMethod = FragmentRequireActivityFingerprint.method
+            val startActivityMethod = FragmentStartActivityForResultFingerprint.method
 
-            val startActivityMethod = Fingerprint(
-                definingClass = getActivityMethod.definingClass,
-                returnType = "V",
-                parameters = listOf(
-                    "Landroid/content/Intent",
-                    "I",
-                    "Landroid/os/Bundle;"
-                ),
-                filters = listOf(
-                    string(" not attached to Activity"),
-                )
-            ).method
-
-            it.method.cloneParameters().addInstructionsWithLabels(
+            it.method.addInstructions(
                 0,
                 """
-                    invoke-static/range { p1 .. p1 }, $EXTENSION_CLASS->isAcknowledgment(Ljava/lang/Enum;)Z
-                    move-result v0
-                    if-eqz v0, :ignore
+                    invoke-static { p1 }, $EXTENSION_CLASS->isAcknowledgment(Ljava/lang/Enum;)Z
+                    move-result t0
+                    if-eqz t0, :ignore
 
                     invoke-virtual { p0 }, $getActivityMethod
-                    move-result-object v0
-                    invoke-static { v0 }, $EXTENSION_CLASS->initializeByIntent(Landroid/content/Context;)Landroid/content/Intent;
-                    move-result-object v0
+                    move-result-object t0
+                    invoke-static { t0 }, $EXTENSION_CLASS->initializeByIntent(Landroid/content/Context;)Landroid/content/Intent;
+                    move-result-object t0
 
-                    const/4 v1, -1
-                    const/4 v2, 0x0
-                    invoke-virtual { p0, v0, v1, v2 }, ${getActivityMethod.definingClass}->${startActivityMethod.name}(Landroid/content/Intent;ILandroid/os/Bundle;)V
+                    const/4 t1, -1
+                    const/4 t2, 0x0
+                    invoke-virtual { p0, t0, t1, t2 }, ${getActivityMethod.definingClass}->${startActivityMethod.name}(Landroid/content/Intent;ILandroid/os/Bundle;)V
                     return-void
 
                     :ignore
@@ -319,14 +304,13 @@ val settingsPatch = patch(
         WebBrowserActivityOnCreateFingerprint.let {
             it.method.apply {
                 val insertIndex = it.instructionMatches.first().index
-                val freeRegister = findFreeRegister(insertIndex)
 
-                addInstructionsWithLabels(
+                addInstructions(
                     insertIndex + 1,
                     """
-                        invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->hook(Landroid/app/Activity;)Z
-                        move-result v$freeRegister
-                        if-eqz v$freeRegister, :ignore
+                        invoke-static { p0 }, $EXTENSION_CLASS->hook(Landroid/app/Activity;)Z
+                        move-result t0
+                        if-eqz t0, :ignore
                         return-void
                         :ignore
                         nop
@@ -337,28 +321,17 @@ val settingsPatch = patch(
 
         // Override finish() to show the restart dialog when closing the settings.
         WebBrowserActivityOnCreateFingerprint.classDef.let { activityClass ->
-            ImmutableMethod(
-                activityClass.type,
-                "finish",
-                emptyList(),
-                "V",
-                AccessFlags.PUBLIC.value,
-                null,
-                null,
-                MutableMethodImplementation(2)
-            ).toMutable().apply {
-                addInstructionsWithLabels(
-                    0,
-                    """
-                        invoke-static { p0 }, $EXTENSION_CLASS->handleFinish(Landroid/app/Activity;)Z
-                        move-result v0
-                        if-nez v0, :handled
-                        invoke-super { p0 }, ${activityClass.superclass}->finish()V
-                        :handled
-                        return-void
-                    """
-                )
-            }.let(activityClass.methods::add)
+            activityClass.addMethod(
+                name = "finish",
+                smali = """
+                    invoke-static { p0 }, $EXTENSION_CLASS->handleFinish(Landroid/app/Activity;)Z
+                    move-result v0
+                    if-nez v0, :handled
+                    invoke-super { p0 }, ${activityClass.superclass}->finish()V
+                    :handled
+                    return-void
+                """
+            )
         }
     }
 }
@@ -382,10 +355,7 @@ private fun addComposeSettingRow() {
         addPatchInterface(
             EXTENSION_SETTING_ROW_INTERFACE,
             "patch_getKey",
-            """
-                iget-object v0, p0, $keyField
-                return-object v0
-            """
+            keyField
         )
 
         // A shallow copy keeps the section, the order and the content of the original row.
@@ -423,18 +393,17 @@ private fun addComposeSettingRow() {
             implementSettingIconComposable()
 
             // The class is shared by several rows. Only change the Morphe row.
-            val free = findFreeRegister(callIndex, titleRegister, onClickRegister, iconRegister)
-            addInstructionsWithLabels(
+            addInstructions(
                 callIndex,
                 """
-                    invoke-virtual/range { p0 .. p0 }, $definingClass->patch_getKey()Ljava/lang/String;
-                    move-result-object v$free
-                    invoke-static/range { v$free .. v$free }, $EXTENSION_CLASS->isMorpheSettingRow(Ljava/lang/String;)Z
-                    move-result v$free
-                    if-eqz v$free, :original
+                    invoke-virtual { p0 }, $definingClass->patch_getKey()Ljava/lang/String;
+                    move-result-object t0
+                    invoke-static { t0 }, $EXTENSION_CLASS->isMorpheSettingRow(Ljava/lang/String;)Z
+                    move-result t0
+                    if-eqz t0, :original
                     invoke-static { }, $EXTENSION_CLASS->getSettingLabel()Ljava/lang/String;
                     move-result-object v$titleRegister
-                    invoke-static/range { v$onClickRegister .. v$onClickRegister }, $EXTENSION_CLASS->getSettingOnClick(Lkotlin/jvm/functions/Function0;)Lkotlin/jvm/functions/Function0;
+                    invoke-static { v$onClickRegister }, $EXTENSION_CLASS->getSettingOnClick(Lkotlin/jvm/functions/Function0;)Lkotlin/jvm/functions/Function0;
                     move-result-object v$onClickRegister
                     invoke-static { }, $EXTENSION_CLASS->getSettingIconComposable()Lkotlin/jvm/functions/Function2;
                     move-result-object v$iconRegister
@@ -461,6 +430,68 @@ private fun addComposeSettingRow() {
             return v0
         """
     )
+
+    if (is_2026_46_0_or_greater) {
+        addSettingsSearchBar()
+    }
+}
+
+/**
+ * Adds a search bar above the first section of the Compose settings of the app.
+ * The search bar opens the Morphe settings with the search open.
+ *
+ * 2026.46.0+
+ */
+private fun addSettingsSearchBar() {
+    val androidView = AndroidViewFingerprint.originalMethod
+
+    // Parameters: composer, view factory.
+    replaceExtensionPlaceholder(
+        "drawSearchBar",
+        listOf("Ljava/lang/Object;", "Ljava/lang/Object;"),
+        """
+            # Factory, modifier, update, composer, changed, defaults.
+            # The defaults mask 0x6 uses the default modifier and update.
+            move-object v0, p1
+            check-cast v0, Lkotlin/jvm/functions/Function1;
+            const/4 v1, 0x0
+            const/4 v2, 0x0
+            move-object v3, p0
+            check-cast v3, ${androidView.parameterTypes[3]}
+            const/4 v4, 0x0
+            const/4 v5, 0x6
+            invoke-static/range { v0 .. v5 }, $androidView
+            return-void
+        """
+    )
+
+    // The header parameter is p6. Clear its bit in the defaults mask (p9),
+    // otherwise the composable ignores the parameter and uses its default.
+    UserSettingsListFingerprint.method.addInstructions(
+        0,
+        """
+            invoke-static/range { p6 .. p6 }, $EXTENSION_CLASS->getSettingsHeader(Lkotlin/jvm/functions/Function2;)Lkotlin/jvm/functions/Function2;
+            move-result-object p6
+            and-int/lit8 p9, p9, $SETTINGS_LIST_HEADER_NOT_DEFAULT_MASK
+        """
+    )
+}
+
+/**
+ * Replaces a placeholder method of the extension class with the given smali.
+ */
+private fun replaceExtensionPlaceholder(name: String, parameters: List<String>, smali: String) {
+    mutableClassDefBy(EXTENSION_CLASS).apply {
+        val placeholder = methods.single { it.name == name }
+        methods.remove(placeholder)
+
+        addMethod(
+            name = name,
+            accessFlags = AccessFlags.getAccessFlagsForMethod(placeholder.accessFlags).toList(),
+            parameters = parameters,
+            smali = smali
+        )
+    }
 }
 
 /**
@@ -476,7 +507,7 @@ private fun MutableMethod.overrideForMorpheRow(
         throw PatchException("No free register in $this")
     }
 
-    addInstructionsWithLabels(
+    addInstructions(
         0,
         """
             iget-object v0, p0, $keyField
@@ -496,39 +527,31 @@ private fun MutableMethod.overrideForMorpheRow(
  */
 private fun implementSettingIconComposable() {
     val iconDataType = IconDataToStringFingerprint.originalClassDef.type
-    val iconComposable = IconComposableFingerprint(iconDataType).originalMethod
+    val iconComposable = IconComposableFingerprint.originalMethod
     val composerType = iconComposable.parameterTypes[5]
 
-    mutableClassDefBy(EXTENSION_CLASS).apply {
-        val placeholder = methods.single { it.name == "drawSettingIcon" }
-        methods.remove(placeholder)
+    // Parameters: composer, drawable resource id.
+    replaceExtensionPlaceholder(
+        "drawSettingIcon",
+        listOf("Ljava/lang/Object;", "I"),
+        """
+            new-instance v0, $iconDataType
+            const-wide v1, $SETTING_ICON_SIZE
+            const/4 v3, 0x0
+            invoke-direct { v0, v1, v2, p1, v3 }, $iconDataType-><init>(JIZ)V
 
-        // Parameters: composer, drawable resource id.
-        addBridge(
-            placeholder.name,
-            listOf("Ljava/lang/Object;", "I"),
-            "V",
-            11,
-            """
-                new-instance v0, $iconDataType
-                const-wide v1, $SETTING_ICON_SIZE
-                const/4 v3, 0x0
-                invoke-direct { v0, v1, v2, p1, v3 }, $iconDataType-><init>(JIZ)V
-
-                # Icon, content description, modifier, tint, unknown, composer, changed, defaults.
-                # Same arguments as the settings icons of the app, with the default modifier and tint.
-                const/4 v1, 0x0
-                const/4 v2, 0x0
-                const-wide/16 v3, 0x0
-                const/4 v5, 0x0
-                move-object v6, p0
-                check-cast v6, $composerType
-                const/16 v7, 0x30
-                const/16 v8, 0x1c
-                invoke-static/range { v0 .. v8 }, $iconComposable
-                return-void
-            """,
-            placeholder.accessFlags
-        )
-    }
+            # Icon, content description, modifier, tint, unknown, composer, changed, defaults.
+            # Same arguments as the settings icons of the app, with the default modifier and tint.
+            const/4 v1, 0x0
+            const/4 v2, 0x0
+            const-wide/16 v3, 0x0
+            const/4 v5, 0x0
+            move-object v6, p0
+            check-cast v6, $composerType
+            const/16 v7, 0x30
+            const/16 v8, 0x1c
+            invoke-static/range { v0 .. v8 }, $iconComposable
+            return-void
+        """
+    )
 }

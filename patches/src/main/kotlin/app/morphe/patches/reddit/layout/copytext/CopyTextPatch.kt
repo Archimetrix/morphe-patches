@@ -10,27 +10,22 @@ package app.morphe.patches.reddit.layout.copytext
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
+import app.morphe.patcher.util.addMethod
 import app.morphe.patcher.util.addPatchInterface
-import app.morphe.patcher.util.findFreeRegister
-import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import app.morphe.patches.reddit.misc.settings.settingsPatch
 import app.morphe.patches.reddit.misc.version.is_2026_24_0_or_greater
 import app.morphe.patches.reddit.misc.version.versionCheckPatch
 import app.morphe.patches.reddit.shared.Constants.COMPATIBILITY_REDDIT
 import app.morphe.util.setExtensionIsPatchIncluded
 import com.android.tools.smali.dexlib2.AccessFlags
-import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 import java.util.logging.Logger
 
 internal const val EXTENSION_CLASS =
@@ -44,9 +39,6 @@ private const val EXTENSION_SELECTION_MANAGER_INTERFACE =
 
 // Arbitrary Compose group key of the lambda passed to SelectionContainer.
 private const val SELECTION_CONTENT_LAMBDA_KEY = 0x4D4F5250
-
-// Registers v0 to v4 are used by the SelectionContainer smali.
-private const val SELECTION_CONTAINER_SMALI_REGISTERS = 5
 
 val copyTextPatch = patch(
     name = "Copy text",
@@ -81,18 +73,16 @@ val copyTextPatch = patch(
         fun selectionContainerSmali(paramTypes: List<String>, createContentMethod: String): String {
             val composerRegister = "p${paramTypes.indexOf(composerType)}"
 
-            // Parameter registers can be above v15, which is why range invokes and
-            // move-object/from16 are used.
             val packArguments = buildString {
                 paramTypes.forEachIndexed { index, type ->
                     appendLine("const/16 v1, $index")
                     when (type) {
                         "Z" -> appendLine(
-                            "invoke-static/range { p$index .. p$index }, " +
+                            "invoke-static { p$index }, " +
                                 "Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;"
                         )
                         "I" -> appendLine(
-                            "invoke-static/range { p$index .. p$index }, " +
+                            "invoke-static { p$index }, " +
                                 "Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;"
                         )
                         "J", "D", "F", "B", "S", "C" ->
@@ -114,15 +104,13 @@ val copyTextPatch = patch(
                 move-result-object v1
                 check-cast v1, $blockType
                 const v2, $SELECTION_CONTENT_LAMBDA_KEY
-                move-object/from16 v3, $composerRegister
-                invoke-static { v2, v1, v3 }, $composableLambdaMethod
+                invoke-static { v2, v1, $composerRegister }, $composableLambdaMethod
                 move-result-object v1
 
                 const/16 v0, 48
                 const/4 v2, 0x1
-                move-object/from16 v3, $composerRegister
                 const/4 v4, 0x0
-                invoke-static { v0, v2, v3, v4, v1 }, $selectionContainerMethod
+                invoke-static { v0, v2, $composerRegister, v4, v1 }, $selectionContainerMethod
                 return-void
             """
         }
@@ -157,14 +145,14 @@ val copyTextPatch = patch(
                         "Z" -> appendLine(
                             """
                                 check-cast v$index, Ljava/lang/Boolean;
-                                invoke-virtual/range { v$index .. v$index }, Ljava/lang/Boolean;->booleanValue()Z
+                                invoke-virtual { v$index }, Ljava/lang/Boolean;->booleanValue()Z
                                 move-result v$index
                             """
                         )
                         "I" -> appendLine(
                             """
                                 check-cast v$index, Ljava/lang/Integer;
-                                invoke-virtual/range { v$index .. v$index }, Ljava/lang/Integer;->intValue()I
+                                invoke-virtual { v$index }, Ljava/lang/Integer;->intValue()I
                                 move-result v$index
                             """
                         )
@@ -173,29 +161,16 @@ val copyTextPatch = patch(
                 }
             }
 
-            val invokeMethod = ImmutableMethod(
-                composable.definingClass,
-                methodName,
-                listOf(
-                    ImmutableMethodParameter("[Ljava/lang/Object;", null, null),
-                    ImmutableMethodParameter("Ljava/lang/Object;", null, null)
-                ),
-                "V",
-                AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
-                null,
-                null,
-                MutableMethodImplementation(paramTypes.size + 3)
-            ).toMutable().apply {
-                addInstructions(
-                    0,
-                    """
-                        $unpackArguments
-                        invoke-static/range { v0 .. v${paramTypes.size - 1} }, $composable
-                        return-void
-                    """
-                )
-            }
-            composableFingerprint.classDef.methods.add(invokeMethod)
+            val invokeMethod = composableFingerprint.classDef.addMethod(
+                name = methodName,
+                accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC),
+                parameters = listOf("[Ljava/lang/Object;", "Ljava/lang/Object;"),
+                smali = """
+                    $unpackArguments
+                    invoke-static/range { v0 .. v${paramTypes.size - 1} }, $composable
+                    return-void
+                """
+            )
 
             invokerFingerprint.method.addInstructions(
                 0,
@@ -220,7 +195,7 @@ val copyTextPatch = patch(
         }
 
         // Rich text renderer, used for post and comment bodies.
-        ComposeRichTextFingerprint.method.addInstructionsWithLabels(
+        ComposeRichTextFingerprint.method.addInstructions(
             0,
             """
                 invoke-static { }, $EXTENSION_CLASS->shouldWrapRichText()Z
@@ -240,31 +215,21 @@ val copyTextPatch = patch(
 
         addInvokeComposableMethod(PostTitleFingerprint, "patch_invokePostTitle", InvokePostTitleFingerprint)
 
-        val selectablePostTitleMethod = ImmutableMethod(
-            postTitleMethod.definingClass,
-            "patch_selectablePostTitle",
-            postTitleMethod.parameters.map { ImmutableMethodParameter(it.type, null, null) },
-            "V",
-            AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
-            null,
-            null,
-            MutableMethodImplementation(SELECTION_CONTAINER_SMALI_REGISTERS + postTitleParamTypes.size)
-        ).toMutable().apply {
-            addInstructionsWithLabels(
-                0,
-                """
-                    invoke-static { }, $EXTENSION_CLASS->shouldWrapPostTitle()Z
-                    move-result v0
-                    if-nez v0, :morphe_selectable
-                    invoke-static/range { p0 .. p${postTitleParamTypes.lastIndex} }, $postTitleMethod
-                    return-void
+        val selectablePostTitleMethod = PostTitleFingerprint.classDef.addMethod(
+            name = "patch_selectablePostTitle",
+            accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC),
+            parameters = postTitleParamTypes,
+            smali = """
+                invoke-static { }, $EXTENSION_CLASS->shouldWrapPostTitle()Z
+                move-result v0
+                if-nez v0, :morphe_selectable
+                invoke-static/range { p0 .. p${postTitleParamTypes.lastIndex} }, $postTitleMethod
+                return-void
 
-                    :morphe_selectable
-                    ${selectionContainerSmali(postTitleParamTypes, "createPostTitleContent")}
-                """
-            )
-        }
-        PostTitleFingerprint.classDef.methods.add(selectablePostTitleMethod)
+                :morphe_selectable
+                ${selectionContainerSmali(postTitleParamTypes, "createPostTitleContent")}
+            """
+        )
 
         PostTitleSectionFingerprint.let {
             it.method.apply {
@@ -287,17 +252,16 @@ val copyTextPatch = patch(
             it.method.apply {
                 val branchIndex = it.instructionMatches[3].index
                 val collapsedRegister = getInstruction<OneRegisterInstruction>(branchIndex).registerA
-                val freeRegister = findFreeRegister(branchIndex, collapsedRegister)
                 val unitField = getInstruction<ReferenceInstruction>(it.instructionMatches.last().index).reference
 
-                addInstructionsWithLabels(
+                addInstructions(
                     branchIndex,
                     """
-                        invoke-static/range { v$collapsedRegister .. v$collapsedRegister }, $EXTENSION_CLASS->shouldBlockCommentCollapse(Z)Z
-                        move-result v$freeRegister
-                        if-eqz v$freeRegister, :morphe_collapse_allowed
-                        sget-object v$freeRegister, $unitField
-                        return-object v$freeRegister
+                        invoke-static { v$collapsedRegister }, $EXTENSION_CLASS->shouldBlockCommentCollapse(Z)Z
+                        move-result t0
+                        if-eqz t0, :morphe_collapse_allowed
+                        sget-object t0, $unitField
+                        return-object t0
                         :morphe_collapse_allowed
                         nop
                     """
@@ -324,7 +288,7 @@ val copyTextPatch = patch(
                 addInstructions(
                     index + 1,
                     """
-                        invoke-static/range { v$register .. v$register }, $EXTENSION_CLASS->adjustSelectionTapSlop(F)F
+                        invoke-static { v$register }, $EXTENSION_CLASS->adjustSelectionTapSlop(F)F
                         move-result v$register
                     """
                 )
@@ -341,10 +305,7 @@ val copyTextPatch = patch(
                 addPatchInterface(
                     EXTENSION_SELECTION_MANAGER_INTERFACE,
                     "patch_release",
-                    """
-                        invoke-virtual { p0 }, ${it.method}
-                        return-void
-                    """
+                    it.method
                 )
             }
 
@@ -361,10 +322,10 @@ val copyTextPatch = patch(
 
         ComposeDispatchTouchEventFingerprint.method.addInstruction(
             0,
-            "invoke-static/range { p1 .. p1 }, $EXTENSION_CLASS->onComposeTouchEvent(Landroid/view/MotionEvent;)V"
+            "invoke-static { p1 }, $EXTENSION_CLASS->onComposeTouchEvent(Landroid/view/MotionEvent;)V"
         )
 
-        FocusClearFingerprint.method.addInstructionsWithLabels(
+        FocusClearFingerprint.method.addInstructions(
             0,
             """
                 invoke-static { }, $EXTENSION_CLASS->shouldBlockFocusClear()Z

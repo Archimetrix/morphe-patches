@@ -7,7 +7,7 @@
 
 package app.morphe.extension.music.shared;
 
-import androidx.annotation.NonNull;
+import android.os.SystemClock;
 
 import java.lang.ref.WeakReference;
 import java.util.Collection;
@@ -34,19 +34,19 @@ public final class VideoInformation extends BaseVideoInformation {
 
     /** Notified when the app starts another video. */
     public interface VideoIdListener {
-        void newVideoId(@NonNull String videoId);
+        void newVideoId(String videoId);
     }
 
     private static final Collection<VideoIdListener> videoIdListeners = new CopyOnWriteArrayList<>();
 
-    @NonNull
     private static volatile String videoId = "";
     private static volatile long videoLength = 0;
     private static volatile long videoTime = -1;
+    private static volatile long seekToZeroAtUptimeMs = -1;
     private static volatile WeakReference<PlaybackController> playerRef = new WeakReference<>(null);
 
     /** Injection point. Called each time the player is created. */
-    public static void setPlayer(@NonNull PlaybackController player) {
+    public static void setPlayer(PlaybackController player) {
         playerRef = new WeakReference<>(player);
     }
 
@@ -54,6 +54,7 @@ public final class VideoInformation extends BaseVideoInformation {
     public static void initialize() {
         videoTime = -1;
         videoLength = 0;
+        seekToZeroAtUptimeMs = -1;
         Logger.printDebug(() -> "VideoInformation: initialized");
     }
 
@@ -67,17 +68,16 @@ public final class VideoInformation extends BaseVideoInformation {
      *
      * @return The id of the video. Empty string if not set yet.
      */
-    @NonNull
     public static String getVideoId() {
         return videoId;
     }
 
-    public static void addVideoIdListener(@NonNull VideoIdListener listener) {
+    public static void addVideoIdListener(VideoIdListener listener) {
         videoIdListeners.add(listener);
     }
 
     /** Injection point. Stored for downstream patches; SponsorBlock routes its own id hook. */
-    public static void setVideoId(@NonNull String newVideoId) {
+    public static void setVideoId(String newVideoId) {
         if (Objects.equals(newVideoId, videoId)) return;
         Logger.printDebug(() -> "VideoInformation: new video id: " + newVideoId);
         videoId = newVideoId;
@@ -109,6 +109,15 @@ public final class VideoInformation extends BaseVideoInformation {
     public static long getVideoTime() { return videoTime; }
 
     /**
+     * True for a short window after an explicit {@code seekTo(0)}. Position consumers use it
+     * to tell a genuine rewind from a playback-state that reports zero before the real position.
+     */
+    public static boolean isRecentSeekToZero() {
+        final long at = seekToZeroAtUptimeMs;
+        return at >= 0 && SystemClock.uptimeMillis() - at < 2000L;
+    }
+
+    /**
      * Seeks the player to the given position in milliseconds.
      *
      * @return true if the seek was dispatched successfully
@@ -118,7 +127,9 @@ public final class VideoInformation extends BaseVideoInformation {
         try {
             final long len = getVideoLength();
             final long time = getVideoTime();
-            if (time <= 0 || len <= 0) {
+            // Zero is a valid, ready position (especially right after seeking to the start).
+            // Only the uninitialized -1 means the player has not reported a time yet.
+            if (time < 0 || len <= 0) {
                 Logger.printDebug(() -> "seekTo: video not ready");
                 return false;
             }
@@ -131,8 +142,11 @@ public final class VideoInformation extends BaseVideoInformation {
                 return false;
             }
             final boolean seeked = player.patch_seekTo(adjusted);
-            if (seeked && seekTime > 0) {
+            if (seeked) {
+                // Include seekTime == 0: the ~1s progress hook is too slow for callers that
+                // read the position right after rewinding (e.g. recording an A-B segment).
                 videoTime = seekTime;
+                seekToZeroAtUptimeMs = seekTime == 0 ? SystemClock.uptimeMillis() : -1;
             }
             return seeked;
         } catch (Exception ex) {

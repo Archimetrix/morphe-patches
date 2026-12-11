@@ -83,7 +83,11 @@ internal object LithoThreadExecutorFingerprint : Fingerprint(
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.CONSTRUCTOR),
     parameters = listOf("I", "I", "I"),
     filters = listOf(
-        literal(1L) // 1L = default thread timeout.
+        literal(1L), // 1L = default thread timeout.
+        methodCall(
+            definingClass = "Ljava/util/concurrent/ThreadPoolExecutor;",
+            name = "<init>"
+        )
     )
 )
 
@@ -92,6 +96,16 @@ internal object LithoConverterBufferUpbFeatureFlagFingerprint : Fingerprint(
     filters = listOf(
         literal(45419603L)
     )
+)
+
+/**
+ * Command event data of the Litho elements.
+ */
+internal object CommandEventDataToStringFingerprint : Fingerprint(
+    name = "toString",
+    returnType = "Ljava/lang/String;",
+    parameters = listOf(),
+    strings = listOf("YouTubeCustomCommandEventDataImpl{tag=")
 )
 
 /**
@@ -104,6 +118,7 @@ internal object CommandEventDataDecoratorFingerprint : Fingerprint(
     parameters = listOf("Ljava/lang/Object;", "L", "Ljava/util/Map;"),
     filters = listOf(
         methodCall(
+            definingClass = { CommandEventDataToStringFingerprint.originalClassDef.type },
             name = "<init>",
             parameters = listOf("Ljava/lang/Object;", "L", "L", "L", "Ljava/util/List;")
         ),
@@ -252,11 +267,11 @@ internal object ReorderedListSectionFingerprint : Fingerprint(
     filters = listOf(
         // The lists of the section, copied to know if the order changed.
         fieldAccess(opcode = Opcode.IGET_OBJECT, type = "Ljava/util/List;"),
+        // Newer app versions first check if the order is already right, before the copy.
         methodCall(
             definingClass = "Ljava/util/ArrayList;",
             name = "<init>",
-            parameters = listOf("Ljava/util/Collection;"),
-            location = MatchAfterWithin(3)
+            parameters = listOf("Ljava/util/Collection;")
         ),
         methodCall(definingClass = "Ljava/util/List;", name = "indexOf"),
         methodCall(definingClass = "Ljava/util/Collections;", name = "swap", location = MatchAfterWithin(3)),
@@ -407,7 +422,7 @@ internal object StickyHeaderRestoreItemFingerprint : Fingerprint(
 /**
  * Creates the sticky copy of the header, at the position saved when the copy was posted.
  */
-internal fun stickyHeaderCreateFingerprint(stickyHeadersType: String) = Fingerprint(
+internal object StickyHeaderCreateFingerprint : Fingerprint(
     name = "run",
     returnType = "V",
     parameters = listOf(),
@@ -415,7 +430,7 @@ internal fun stickyHeaderCreateFingerprint(stickyHeadersType: String) = Fingerpr
         methodCall(definingClass = "Landroid/view/ViewGroup;", name = "removeView"),
         fieldAccess(
             opcode = Opcode.IGET_OBJECT,
-            definingClass = stickyHeadersType,
+            definingClass = { StickyHeadersFingerprint.originalClassDef.type },
             type = "Landroid/view/ViewGroup;",
             location = MatchAfterWithin(4)
         ),
@@ -425,7 +440,7 @@ internal fun stickyHeaderCreateFingerprint(stickyHeadersType: String) = Fingerpr
         methodCall(parameters = listOf("Landroid/view/ViewGroup;", "I"), location = MatchAfterWithin(2)),
         fieldAccess(
             opcode = Opcode.IPUT_OBJECT,
-            definingClass = stickyHeadersType,
+            definingClass = { StickyHeadersFingerprint.originalClassDef.type },
             type = "Landroid/view/View;",
             location = MatchAfterWithin(3)
         ),
@@ -472,83 +487,25 @@ internal fun stickyHeaderEntryCompareFingerprint(entryType: String) = Fingerprin
 // endregion
 
 /**
- * Saves the scroll position of a list, such as the feed or the search results, when the list is left.
- * The position is -1 if an item before it was removed or changed since the list was loaded,
- * and the list is then shown again from the top.
+ * Called on a filtered view of a list, such as the related videos of the watch page in landscape,
+ * when items are removed from the list. The view removes the positions of its removed items,
+ * notifies its observers, and then moves back the positions of its items after them.
  */
-internal object ListSaveScrollPositionFingerprint : Fingerprint(
-    returnType = "Landroid/os/Bundle;",
-    parameters = listOf(),
-    filters = listOf(
-        // The observer of the changes of the list, and the first position that changed.
-        fieldAccess(opcode = Opcode.IGET_OBJECT),
-        fieldAccess(opcode = Opcode.IGET, type = "I", location = MatchAfterImmediately()),
-        opcode(Opcode.IF_GE, location = MatchAfterImmediately()),
-        literal(-1L, location = MatchAfterImmediately()),
-        string("scroll_position", location = MatchAfterImmediately())
-    )
-)
-
-/**
- * Removes an item from an observable list, and notifies the observers of the list.
- */
-internal object ObservableListRemoveFingerprint : Fingerprint(
-    definingClass = { ObservableListConstructorFingerprint.originalClassDef.type },
-    name = "remove",
-    returnType = "Ljava/lang/Object;",
-    parameters = listOf("I"),
-    filters = listOf(
-        // The notification of the removed range, or before YouTube 21.30 of the removed position,
-        // which notifies the removed range.
-        methodCall(opcode = Opcode.INVOKE_VIRTUAL, returnType = "V")
-    )
-)
-
-/**
- * Notifies the observers of a list that the item at a position was removed. Inlined since YouTube 21.30.
- */
-internal fun listNotifyItemRemovedFingerprint(notifierType: String, methodName: String) = Fingerprint(
-    definingClass = notifierType,
-    name = methodName,
-    parameters = listOf("I"),
-    filters = listOf(
-        methodCall(opcode = Opcode.INVOKE_VIRTUAL, returnType = "V", parameters = listOf("I", "I"))
-    )
-)
-
-/**
- * Notifies the observers of a list that items were removed.
- */
-internal fun listNotifyItemsRemovedFingerprint(notifierType: String, methodName: String) = Fingerprint(
-    definingClass = notifierType,
-    name = methodName,
-    filters = listOf(
-        methodCall(opcode = Opcode.INVOKE_INTERFACE, returnType = "V", parameters = listOf("I", "I"))
-    )
-)
-
-/**
- * Called on the observer of the changes of a list when items are removed from the list.
- */
-internal fun listObserverItemsRemovedFingerprint(observerType: String, methodName: String) = Fingerprint(
-    definingClass = observerType,
-    name = methodName,
+internal object FilteredListViewItemsRemovedFingerprint : Fingerprint(
     returnType = "V",
-    parameters = listOf("I", "I")
-)
-
-/**
- * Called on the observer of the changes of a list when all the items of the list are loaded again.
- * No position of the list changed since then.
- */
-internal fun listObserverReloadFingerprint(observerType: String) = Fingerprint(
-    definingClass = observerType,
-    returnType = "V",
-    parameters = listOf(),
+    parameters = listOf("I", "I"),
     filters = listOf(
-        // The item count of the list.
-        methodCall(opcode = Opcode.INVOKE_INTERFACE, returnType = "I", parameters = listOf()),
-        opcode(Opcode.MOVE_RESULT, location = MatchAfterImmediately()),
-        fieldAccess(opcode = Opcode.IPUT, type = "I", location = MatchAfterImmediately())
+        // The positions of the items of the view in the list.
+        fieldAccess(opcode = Opcode.IGET_OBJECT, type = "Ljava/util/ArrayList;"),
+        methodCall(
+            definingClass = "Ljava/util/ArrayList;",
+            name = "subList",
+            location = MatchAfterWithin(2)
+        ),
+        methodCall(definingClass = "Ljava/util/List;", name = "clear", location = MatchAfterWithin(2)),
+        // The notification of the removed range of the view.
+        methodCall(opcode = Opcode.INVOKE_VIRTUAL, returnType = "V", parameters = listOf("I", "I")),
+        // Moves back the positions of the items after the removed range.
+        methodCall(definingClass = "Ljava/util/ArrayList;", name = "set")
     )
 )

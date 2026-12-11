@@ -1,6 +1,6 @@
 /*
  * Copyright 2026 Morphe.
- * https://github.com/MorpheApp/morphe-patches
+ * https://github.com/MorpheApp/morphe-patches/pull/5751
  *
  * Original hard forked code:
  * https://github.com/ReVanced/revanced-patches/commit/724e6d61b2ecd868c1a9a37d465a688e83a74799
@@ -28,6 +28,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.preference.Preference;
+import android.preference.PreferenceCategory;
 import android.preference.PreferenceFragment;
 import android.preference.PreferenceGroup;
 import android.preference.PreferenceManager;
@@ -56,6 +57,9 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -63,14 +67,19 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.text.Collator;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import app.morphe.extension.shared.Logger;
@@ -85,6 +94,7 @@ import app.morphe.extension.shared.settings.preference.about.MorpheAboutPreferen
 import app.morphe.extension.shared.theme.ThemeUtils;
 import app.morphe.extension.shared.ui.CustomDialog;
 import app.morphe.extension.shared.ui.Dim;
+import app.morphe.extension.shared.ui.LanguageDirection;
 
 @SuppressWarnings({"unused", "deprecation"})
 public abstract class AbstractPreferenceFragment extends PreferenceFragment {
@@ -222,7 +232,8 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
             Preference p = group.getPreference(i);
             // NoTitlePreferenceCategory reports its first child title so it can be sorted,
             // but that title is never shown to the user and must not appear in the path.
-            CharSequence title = (p instanceof NoTitlePreferenceCategory) ? null : NewIndicatorSpan.removeFrom(p.getTitle());
+            CharSequence title = (p instanceof NoTitlePreferenceCategory || p instanceof SettingsGroupCategory)
+                    ? null : NewIndicatorSpan.removeFrom(p.getTitle());
             if (p == target) {
                 if (title != null) path.add(title);
                 return true;
@@ -273,6 +284,11 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
     private static final int IMPORT_BUFFER_BYTES = 8 * 1024;
 
     private String existingSettings = "";
+
+    /**
+     * Settings text longer than this is not fully copied by some keyboards, such as Gboard.
+     */
+    private static final int SETTINGS_CLIPBOARD_MAX_LENGTH = 20_000;
 
     private Collection<String> pendingLinesToExport = null;
     private Consumer<Boolean> pendingTextExportResult = null;
@@ -363,6 +379,23 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
     }
 
     /**
+     * Clicks a preference as if its row was tapped. A nested PreferenceScreen opens its screen.
+     *
+     * @param preference The preference to click.
+     * @param rootScreen The main screen of the fragment that holds the preference.
+     */
+    @SuppressWarnings("all")
+    public static void performClick(Preference preference, PreferenceScreen rootScreen) {
+        try {
+            Method m = Preference.class.getDeclaredMethod("performClick", PreferenceScreen.class);
+            m.setAccessible(true);
+            m.invoke(preference, rootScreen);
+        } catch (Exception e) {
+            Logger.printException(() -> "Failed to invoke performClick()", e);
+        }
+    }
+
+    /**
      * Marks that a changed setting requires an app restart.
      * The restart dialog is shown when the settings are closed.
      */
@@ -402,20 +435,13 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
             restartDialogButtonText = str("morphe_settings_restart");
         }
 
-        Pair<Dialog, LinearLayout> dialogPair = CustomDialog.create(
-                context,
-                restartDialogTitle,              // Title.
-                restartDialogMessage,            // Message.
-                null,                            // No EditText.
-                restartDialogButtonText,         // OK button text.
-                () -> {},                        // OK button action (dismiss restarts).
-                null,                            // No Cancel button.
-                null,                            // No Neutral button text.
-                null,                            // No Neutral button action.
-                true                             // Dismiss dialog when onNeutralClick.
-        );
+        CustomDialog customDialog = new CustomDialog.Builder(context)
+                .setTitle(restartDialogTitle)
+                .setMessage(restartDialogMessage)
+                .setOkButton(restartDialogButtonText)
+                .build();
 
-        Dialog dialog = dialogPair.first;
+        Dialog dialog = customDialog.getDialog();
         dialog.setOnDismissListener(d -> Utils.restartApp(context));
         dialog.show();
     }
@@ -435,47 +461,34 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
             existingSettings = Setting.exportToJson(context);
             currentImportExportEditText = getEditText(context);
 
+            Button buttonExport = CustomDialog.createButton(context,
+                    str("morphe_settings_export_file"), this::exportActivity);
+            Button buttonImport = CustomDialog.createButton(context,
+                    str("morphe_settings_import_file"), this::importActivity);
+
             // Create a custom dialog with the EditText.
-            Pair<Dialog, LinearLayout> dialogPair = CustomDialog.create(
-                    context,
-                    // Title.
-                    str("morphe_pref_import_export_title"),
-                    // No message (EditText replaces it).
-                    null,
-                    // Pass the EditText.
-                    currentImportExportEditText,
-                    // OK button text.
-                    str("morphe_settings_save"),
-                    // OK button action.
-                    () -> importSettingsText(currentImportExportEditText.getText().toString()),
-                    // Cancel button action (dismiss only).
-                    () -> {},
-                    // Neutral button (Copy) text.
-                    str("morphe_settings_import_copy"),
-                    // Neutral button (Copy) action. Show the user the settings in JSON format.
-                    () -> Utils.setClipboard(currentImportExportEditText.getText().toString()),
-                    // Dismiss dialog when onNeutralClick.
-                    true
-            );
+            CustomDialog customDialog = new CustomDialog.Builder(context)
+                    .setTitle(str("morphe_pref_import_export_title"))
+                    .setEditText(currentImportExportEditText)
+                    .addContent(CustomDialog.createButtonRow(context, buttonExport, buttonImport))
+                    .setOkButton(str("morphe_settings_save"),
+                            () -> importSettingsText(currentImportExportEditText.getText().toString()))
+                    .setCancelButton()
+                    // Show the user the settings in JSON format.
+                    .setNeutralButton(str("morphe_settings_copy"),
+                            () -> copySettingsText(currentImportExportEditText.getText().toString()))
+                    .build();
 
-            currentImportExportDialog = dialogPair.first;
+            currentImportExportDialog = customDialog.getDialog();
 
-            Button buttonExport = CustomDialog.createButton(context, null,
-                    str("morphe_settings_export_file"), this::exportActivity, false, false);
-            Button buttonImport = CustomDialog.createButton(context, null,
-                    str("morphe_settings_import_file"), this::importActivity, false, false);
-
-            dialogPair.second.addView(
-                    CustomDialog.createButtonRow(context, buttonExport, buttonImport), 2);
-
-            dialogPair.first.setOnDismissListener(d -> {
+            customDialog.getDialog().setOnDismissListener(d -> {
                 currentImportExportEditText = null;
                 currentImportExportDialog = null;
             });
 
             // If there are no settings yet, then show the on-screen keyboard and bring focus to
             // the edit text. This makes it easier to paste saved settings after a reinstallation.
-            dialogPair.first.setOnShowListener(dialogInterface -> {
+            customDialog.getDialog().setOnShowListener(dialogInterface -> {
                 if (existingSettings.isEmpty() && currentImportExportEditText != null) {
                     currentImportExportEditText.postDelayed(() -> {
                         if (currentImportExportEditText != null) {
@@ -490,13 +503,12 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
             });
 
             // Show the dialog.
-            dialogPair.first.show();
+            customDialog.show();
         } catch (Exception ex) {
             Logger.printException(() -> "showImportExportTextDialog failure", ex);
         }
     }
 
-    @NonNull
     private EditText getEditText(Context context) {
         EditText editText = new EditText(context);
         editText.setText(existingSettings);
@@ -521,13 +533,115 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
     }
 
     public void exportActivity() {
-        String textToExport = currentImportExportEditText != null
+        exportSettingsText(currentImportExportEditText != null
                 ? currentImportExportEditText.getText().toString()
-                : existingSettings;
+                : existingSettings);
+    }
 
+    private void exportSettingsText(String textToExport) {
         exportTextActivity(exportFileName("Settings"), textToExport, success -> showLocalizedToast(
                 success ? "morphe_settings_export_file_success" : "morphe_settings_export_file_failed",
                 success ? "Settings exported successfully" : "Failed to export settings"));
+    }
+
+    /**
+     * Copies the settings text to the clipboard. If the text is too large for some keyboards
+     * to copy, then the user is asked to export to a file or copy only part of the settings.
+     */
+    private void copySettingsText(String settingsText) {
+        try {
+            if (settingsText.length() <= SETTINGS_CLIPBOARD_MAX_LENGTH) {
+                Utils.setClipboard(settingsText);
+                return;
+            }
+
+            // Only offer a partial copy if the text can be parsed.
+            JSONObject json = parseSettingsText(settingsText);
+
+            CustomDialog.Builder builder = new CustomDialog.Builder(getActivity())
+                    .setTitle(str("morphe_settings_copy_too_large_title"))
+                    .setMessage(str("morphe_settings_copy_too_large_message"))
+                    .setOkButton(str("morphe_settings_export_file"),
+                            () -> exportSettingsText(settingsText))
+                    .setCancelButton();
+            if (json != null) {
+                builder.setNeutralButton(str("morphe_settings_copy_without_large"),
+                        () -> copySettingsWithoutLargest(json));
+            }
+            builder.build().show();
+        } catch (Exception ex) {
+            Logger.printException(() -> "copySettingsText failure", ex);
+        }
+    }
+
+    /**
+     * Removes the largest settings, from largest to smallest, until the text
+     * fits the clipboard limit, then copies the remaining settings.
+     */
+    private static void copySettingsWithoutLargest(JSONObject json) {
+        try {
+            Map<String, Integer> keySizes = new HashMap<>();
+            for (Iterator<String> it = json.keys(); it.hasNext(); ) {
+                String key = it.next();
+                keySizes.put(key, new JSONObject().put(key, json.get(key)).toString().length());
+            }
+            List<String> keysSortedBySize = new ArrayList<>(keySizes.keySet());
+            keysSortedBySize.sort(Comparator.comparing(keySizes::get, Comparator.reverseOrder()));
+
+            List<String> excludedKeys = new ArrayList<>();
+            String text = formatSettingsJson(json);
+            for (String key : keysSortedBySize) {
+                if (text.length() <= SETTINGS_CLIPBOARD_MAX_LENGTH) {
+                    break;
+                }
+                json.remove(key);
+                excludedKeys.add(key);
+                text = formatSettingsJson(json);
+            }
+
+            Utils.setClipboard(text);
+            Utils.showToastLong(str("morphe_settings_copy_without_large_success",
+                    TextUtils.join(", ", excludedKeys)));
+        } catch (Exception ex) {
+            Logger.printException(() -> "copySettingsWithoutLargest failure", ex);
+        }
+    }
+
+    /**
+     * @return The settings text as JSON, or null if the text is not valid JSON.
+     */
+    @Nullable
+    private static JSONObject parseSettingsText(String settingsText) {
+        // Same parsing as Setting.importFromJSON(), which accepts the text without outer braces.
+        String text = settingsText.trim();
+        if (text.endsWith(",")) {
+            text = text.substring(0, text.length() - 1);
+        }
+        if (!text.startsWith("{")) {
+            text = "{\n" + text + "\n}";
+        }
+
+        try {
+            return new JSONObject(text);
+        } catch (JSONException ex) {
+            Logger.printInfo(() -> "Settings text is not valid JSON", ex);
+            return null;
+        }
+    }
+
+    /**
+     * @return The JSON in the same format as Setting.exportToJson().
+     */
+    private static String formatSettingsJson(JSONObject json) throws JSONException {
+        if (json.length() == 0) {
+            return "";
+        }
+
+        String text = json.toString(0);
+        if (text.startsWith("{") && text.endsWith("}")) {
+            text = text.substring(1, text.length() - 1);
+        }
+        return text.replaceAll("^\\n+", "").replaceAll("\\n+$", "") + ",";
     }
 
     public void importActivity() {
@@ -757,7 +871,6 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
          * @return Only the logs matching the current search filter, capped at
          *         {@link Logger#CLIPBOARD_MAX_LENGTH} to respect Android's Binder transaction limit.
          */
-        @NonNull
         String getFilteredLogsString() {
             if (filteredLogs.isEmpty()) {
                 return "";
@@ -852,23 +965,18 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
             logViewer.setBackground(CustomDialog.createRoundedBackground(10, ThemeUtils.getEditTextBackground()));
             logViewer.setClipToOutline(true);
 
-            Pair<Dialog, LinearLayout> dialogPair = CustomDialog.create(
-                    context,
-                    str("morphe_debug_export_logs_title"),
-                    null,
-                    null,
-                    str("morphe_settings_import_copy"),
-                    () -> exportToClipboard(logAdapter.getFilteredLogsString()),
-                    () -> {},
-                    str("morphe_debug_export_logs_clear"),
-                    () -> {
+            CustomDialog customDialog = new CustomDialog.Builder(context)
+                    .setTitle(str("morphe_debug_export_logs_title"))
+                    .setOkButton(str("morphe_settings_copy"),
+                            () -> exportToClipboard(logAdapter.getFilteredLogsString()))
+                    .setCancelButton()
+                    .setNeutralButton(str("morphe_settings_clear"), () -> {
                         Logger.clearLogBufferData();
                         logAdapter.clearLogs();
-                    },
-                    true
-            );
+                    })
+                    .build();
 
-            currentLogDialog = dialogPair.first;
+            currentLogDialog = customDialog.getDialog();
             currentLogDialog.setOnDismissListener(d -> currentLogDialog = null);
 
             int margin = Dim.dp(16);
@@ -897,10 +1005,11 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
             fbParams.setMargins(0, margin, 0, 0);
             fileButtonsContainer.setLayoutParams(fbParams);
 
-            Button buttonExport = CustomDialog.createButton(context, dialogPair.first,
-                    str("morphe_settings_export_file"),
-                    () -> exportToFile(logAdapter.filteredLogs),
-                    false, true);
+            Button buttonExport = CustomDialog.createButton(context,
+                    str("morphe_settings_export_file"), () -> {
+                        exportToFile(logAdapter.filteredLogs);
+                        customDialog.dismiss();
+                    });
 
             LinearLayout.LayoutParams buttonExportParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, Dim.dp36);
@@ -912,12 +1021,11 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
             listParams.setMargins(0, 0, 0, 0);
             logViewer.setLayoutParams(listParams);
 
-            LinearLayout mainLayout = dialogPair.second;
-            mainLayout.addView(searchBar, 1);
-            mainLayout.addView(logViewer, 2);
-            mainLayout.addView(fileButtonsContainer, 3);
+            customDialog.addContent(searchBar);
+            customDialog.addContent(logViewer);
+            customDialog.addContent(fileButtonsContainer);
 
-            dialogPair.first.show();
+            customDialog.show();
 
         } catch (Exception ex) {
             Logger.printException(() -> "showLogDialog failure", ex);
@@ -928,6 +1036,7 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
     public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
         DebouncedListView listView = new DebouncedListView(getActivity());
         listView.setOnItemLongClickListener(this::onPreferenceLongClick);
+        LanguageDirection.apply(listView);
         return listView;
     }
 
@@ -952,8 +1061,13 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
         }
     }
 
+    protected String prepareImportedSettings(String replacementSettings) {
+        return replacementSettings;
+    }
+
     private void importSettingsText(String replacementSettings) {
         try {
+            replacementSettings = prepareImportedSettings(replacementSettings);
             existingSettings = Setting.exportToJson(null);
             if (replacementSettings.equals(existingSettings)) {
                 return;
@@ -1052,6 +1166,7 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
     protected static void sortPreferenceGroups(PreferenceGroup group) {
         Sort groupSort = Sort.fromKey(group.getKey(), Sort.UNSORTED);
         List<Pair<String, Preference>> preferences = new ArrayList<>();
+        List<Preference> titledCategories = new ArrayList<>();
 
         // Get cached Collator for locale-aware string comparison.
         Collator collator = getCollator();
@@ -1062,6 +1177,13 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
             final Sort preferenceSort;
             if (preference instanceof PreferenceGroup subGroup) {
                 sortPreferenceGroups(subGroup);
+
+                if (groupSort != Sort.UNSORTED && preference instanceof PreferenceCategory) {
+                    // Titled sections keep the order they are declared in, below the other preferences.
+                    titledCategories.add(preference);
+                    continue;
+                }
+
                 preferenceSort = groupSort; // Sort value for groups is for it's content, not itself.
             } else {
                 // Allow individual preferences to set a key sorting.
@@ -1115,6 +1237,10 @@ public abstract class AbstractPreferenceFragment extends PreferenceFragment {
             }
 
             pref.setOrder(order);
+        }
+
+        for (Preference category : titledCategories) {
+            category.setOrder(index++);
         }
     }
 

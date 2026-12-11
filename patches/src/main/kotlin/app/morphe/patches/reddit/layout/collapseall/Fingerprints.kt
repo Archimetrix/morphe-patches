@@ -11,6 +11,7 @@ import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
 import app.morphe.patcher.InstructionLocation.MatchAfterWithin
 import app.morphe.patcher.fieldAccess
+import app.morphe.patcher.literal
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.opcode
 import app.morphe.patcher.resource.ResourceType
@@ -47,6 +48,93 @@ internal object ActionBarCommentButtonFingerprint : Fingerprint(
     filters = listOf(
         string("actionBar_comment_button"),
         opcode(Opcode.SPUT_OBJECT, location = MatchAfterWithin(5))
+    )
+)
+
+/**
+ * Reads the comment button test tags of [ActionBarCommentButtonFingerprint],
+ * then draws the comment button with them.
+ */
+private fun drawCommentButtonFilters() = listOf(
+    fieldAccess(
+        reference = { ActionBarCommentButtonFingerprint.instructionMatches[1].fieldReference },
+        opcode = Opcode.SGET_OBJECT
+    ),
+    methodCall(
+        definingClass = "this",
+        returnType = "V",
+        location = MatchAfterWithin(10)
+    )
+)
+
+/**
+ * Draws a comment button of the action bar. The comment button is drawn by the rows of
+ * [ActionBarCommentButtonGroupFingerprint] and [ActionBarCommentRowFingerprint],
+ * and by the action bar refresh variant.
+ */
+internal object DrawCommentButtonFingerprint : Fingerprint(
+    classFingerprint = ActionBarCommentButtonFingerprint,
+    filters = drawCommentButtonFilters()
+)
+
+/**
+ * Space between the buttons of [ActionBarCommentRowFingerprint], in dp.
+ */
+internal const val ACTION_BAR_BUTTON_SPACING = 6f
+
+/**
+ * Draws the comment button in its own row, then a fixed width spacer before each next button.
+ */
+internal object ActionBarCommentRowFingerprint : Fingerprint(
+    classFingerprint = ActionBarCommentButtonFingerprint,
+    filters = drawCommentButtonFilters() + listOf(
+        literal(ACTION_BAR_BUTTON_SPACING, location = MatchAfterWithin(12)),
+        // Modifier.width(dp)
+        methodCall(
+            opcode = Opcode.INVOKE_STATIC,
+            parameters = listOf("L", "F"),
+            returnType = "L",
+            location = MatchAfterWithin(3)
+        ),
+        opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
+        // Spacer(composer, modifier)
+        methodCall(
+            opcode = Opcode.INVOKE_STATIC,
+            parameters = listOf("L", "L"),
+            returnType = "V",
+            location = MatchAfterWithin(3)
+        )
+    )
+)
+
+/**
+ * Draws the comment button in the action bar with weighted gaps.
+ * The group of each next button draws a weighted spacer before the button.
+ */
+internal object ActionBarCommentButtonGroupFingerprint : Fingerprint(
+    classFingerprint = ActionBarCommentButtonFingerprint,
+    filters = drawCommentButtonFilters() + listOf(
+        // startReplaceGroup(key)
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            parameters = listOf("I"),
+            returnType = "V",
+            location = MatchAfterWithin(2)
+        ),
+        // Weighted spacer(composer, changed)
+        methodCall(
+            opcode = Opcode.INVOKE_STATIC,
+            definingClass = "this",
+            parameters = listOf("L", "I"),
+            returnType = "V",
+            location = MatchAfterWithin(5)
+        ),
+        // endReplaceGroup()
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            parameters = listOf("Z"),
+            returnType = "V"
+        )
     )
 )
 

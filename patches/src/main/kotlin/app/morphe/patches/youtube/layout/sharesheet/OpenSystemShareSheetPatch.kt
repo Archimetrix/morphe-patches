@@ -8,13 +8,12 @@
 package app.morphe.patches.youtube.layout.sharesheet
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.addPatchInterface
-import app.morphe.patcher.util.findFreeRegister
 import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.p0Register
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
@@ -77,21 +76,19 @@ internal fun openSystemShareSheetPatch(
 
             it.method.addInstruction(
                 0,
-                "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->setActionSheetController($EXTENSION_ACTION_SHEET_CONTROLLER_INTERFACE)V"
+                "invoke-static { p0 }, $EXTENSION_CLASS->setActionSheetController($EXTENSION_ACTION_SHEET_CONTROLLER_INTERFACE)V"
             )
         }
 
         fun MutableMethod.openSystemShareSheet(index: Int, endpointRegister: Int) {
-            val freeRegister = findFreeRegister(index, endpointRegister)
-
-            addInstructionsWithLabels(
+            addInstructions(
                 index,
                 """
-                    invoke-interface/range { v$endpointRegister .. v$endpointRegister }, Lcom/google/protobuf/MessageLite;->toByteArray()[B
-                    move-result-object v$freeRegister
-                    invoke-static/range { v$freeRegister .. v$freeRegister }, $EXTENSION_CLASS->openSystemShareSheet([B)Z
-                    move-result v$freeRegister
-                    if-eqz v$freeRegister, :open_in_app_share_sheet
+                    invoke-interface { v$endpointRegister }, Lcom/google/protobuf/MessageLite;->toByteArray()[B
+                    move-result-object t0
+                    invoke-static { t0 }, $EXTENSION_CLASS->openSystemShareSheet([B)Z
+                    move-result t0
+                    if-eqz t0, :open_in_app_share_sheet
                     return-void
                     :open_in_app_share_sheet
                     nop

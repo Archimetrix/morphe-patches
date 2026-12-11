@@ -4,6 +4,7 @@
  *
  * See the included NOTICE file for GPLv3 Section 7 terms that apply to this code.
  */
+
 package app.morphe.extension.music.patches.jam;
 
 import android.view.View;
@@ -29,6 +30,7 @@ public final class JamPlayerState {
 
     @SuppressWarnings("unused")
     public static Object model(Icon icon, Object local) {
+        if (!JamUI.enabled()) return local;
         if (!JamPlayback.isPlayPauseButton(icon.patch_jamView())) return local;
         localStates.put(icon, local);
         Boolean playing = JamClock.hostPlaying();

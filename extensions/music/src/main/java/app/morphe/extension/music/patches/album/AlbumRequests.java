@@ -43,12 +43,14 @@ import app.morphe.extension.shared.requests.Route;
 
 /**
  * Fetches what the album queue changes need, in the protobuf format of the app itself.
- *
- * <p>The songs are fetched as the queue entries the app shows for them, with a single request for
+ * <p>
+ * The songs are fetched as the queue entries the app shows for them, with a single request for
  * every song of an album. An album page fetches its album queue as soon as it opens, so its tracks
  * are played as songs from the very first tap.
+ * <p>
+ * Downloads use the queue entries as well, for the details of the songs they save.
  */
-final class AlbumRequests {
+public final class AlbumRequests {
 
     private static final String YT_API_URL = "https://youtubei.googleapis.com/youtubei/v1/";
     private static final String YT_MUSIC_API_URL = "https://music.youtube.com/youtubei/v1/";
@@ -59,13 +61,22 @@ final class AlbumRequests {
             "music/get_queue?alt=proto&fields=queueDatas"
     ).compile();
 
-    // Only what the queue changes read from the album queue.
+    private static final String ALBUM_QUEUE_FIELDS = "contents.singleColumnMusicWatchNextResultsRenderer"
+            + ".tabbedRenderer.watchNextTabbedResultsRenderer.tabs.tabRenderer.content.musicQueueRenderer"
+            + ".content.playlistPanelRenderer";
+
+    // Only what the queue changes read from the first page of the album queue.
     private static final Route.CompiledRoute ALBUM_QUEUE_ROUTE = new Route(
             Route.Method.POST,
-            "next?alt=proto&fields=contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer"
-                    + ".watchNextTabbedResultsRenderer.tabs.tabRenderer.content.musicQueueRenderer.content"
-                    + ".playlistPanelRenderer(playlistId,contents.playlistPanelVideoRenderer.navigationEndpoint"
-                    + ".watchEndpoint(videoId,index,params,watchEndpointMusicSupportedConfigs))"
+            "next?alt=proto&fields=" + ALBUM_QUEUE_FIELDS + "(playlistId,continuations"
+                    + ",contents.playlistPanelVideoRenderer(playlistSetVideoId,navigationEndpoint"
+                    + ".watchEndpoint(videoId,index,params,watchEndpointMusicSupportedConfigs)))"
+    ).compile();
+
+    // The whole entries of the later pages, which stand in for the first page.
+    private static final Route.CompiledRoute FULL_ALBUM_QUEUE_ROUTE = new Route(
+            Route.Method.POST,
+            "next?alt=proto&fields=" + ALBUM_QUEUE_FIELDS
     ).compile();
 
     // The web client is the one that names the playlist of an album page.
@@ -106,6 +117,12 @@ final class AlbumRequests {
      */
     private static final long ALBUM_REFETCH_MILLISECONDS = 30 * 60 * 1000L;
     private static final int NUMBER_OF_ALBUMS_TO_TRACK = 50;
+
+    /**
+     * Each page of an album queue holds about 25 tracks on either side of the track it is
+     * requested at, so this is enough for albums of about 250 tracks.
+     */
+    private static final int MAX_ALBUM_QUEUE_PAGES = 10;
 
     /**
      * Queue entry of each song, as the serialized PlaylistPanelVideoRenderer.
@@ -166,22 +183,54 @@ final class AlbumRequests {
         // An album page and a tap of one of its tracks both ask for the same album.
         fetchedAlbums.put(playlistId, System.currentTimeMillis());
         try {
-            JSONObject body = createAppRequestBody();
-            body.put("playlistId", playlistId);
-            byte[] response = post(YT_API_URL, ALBUM_QUEUE_ROUTE, body, true);
-            if (response == null) {
+            PlayAlbumSongsPatch.AlbumQueuePage page = requestAlbumQueue(playlistId, null);
+            if (page == null) {
                 fetchedAlbums.remove(playlistId);
                 return;
             }
+            // Not waited for, so the rest of the album queue is fetched meanwhile.
+            getSongs(page.songVideoIds(), 0);
 
-            List<String> songVideoIds = PlayAlbumSongsPatch.rememberAlbumQueue(response);
-            Logger.printDebug(() -> "Album " + playlistId + " has " + songVideoIds.size()
-                    + " music videos, fetching their songs");
-            getSongs(songVideoIds, CONNECTION_TIMEOUT_MILLISECONDS);
+            // The server answers a tapped song with the first page of the album queue, so the
+            // tracks past it play as their songs only with a saved page that holds them.
+            int pages = 1;
+            while (pages < MAX_ALBUM_QUEUE_PAGES && page.next() != null) {
+                final long requestedIndex = page.next().index();
+                page = requestAlbumQueue(playlistId, page.next());
+                if (page == null) break;
+
+                pages++;
+                getSongs(page.songVideoIds(), 0);
+                // The album queue goes on past the end of the album, with what plays after it.
+                if (page.next() != null && page.next().index() <= requestedIndex) break;
+            }
+
+            final int fetchedPages = pages;
+            Logger.printDebug(() -> "Album " + playlistId + " fetched pages: " + fetchedPages);
         } catch (Exception ex) {
             fetchedAlbums.remove(playlistId);
             Logger.printException(() -> "fetchAlbumQueue failure", ex);
         }
+    }
+
+    /**
+     * @param track The track to request the album queue at, or null for the first page.
+     *              Other pages are requested with the whole entries, so they can be saved.
+     * @return The page of the album queue, or null if the request failed.
+     */
+    @Nullable
+    private static PlayAlbumSongsPatch.AlbumQueuePage requestAlbumQueue(
+            String playlistId, @Nullable PlayAlbumSongsPatch.QueueTrack track) throws JSONException {
+        JSONObject body = createAppRequestBody();
+        body.put("playlistId", playlistId);
+        if (track != null) {
+            body.put("videoId", track.videoId());
+            body.put("index", track.index());
+            body.put("playlistSetVideoId", track.entryId());
+        }
+        final boolean isFirstPage = track == null;
+        byte[] response = post(YT_API_URL, isFirstPage ? ALBUM_QUEUE_ROUTE : FULL_ALBUM_QUEUE_ROUTE, body, true);
+        return response == null ? null : PlayAlbumSongsPatch.rememberAlbumQueue(response, isFirstPage);
     }
 
     @Nullable
@@ -240,7 +289,7 @@ final class AlbumRequests {
      *
      * @return The queue entry of each song that is available, by video id.
      */
-    static Map<String, byte[]> getSongs(Collection<String> videoIds, long timeoutMilliseconds) {
+    public static Map<String, byte[]> getSongs(Collection<String> videoIds, long timeoutMilliseconds) {
         Set<Future<?>> pending = new LinkedHashSet<>();
         List<String> missing = new ArrayList<>();
         synchronized (inFlight) {

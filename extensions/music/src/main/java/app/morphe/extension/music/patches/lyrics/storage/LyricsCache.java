@@ -20,7 +20,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -28,7 +27,11 @@ import java.util.Set;
 import java.util.function.Function;
 
 import app.morphe.extension.music.patches.lyrics.LyricsDirectories;
+import app.morphe.extension.music.patches.lyrics.LyricsMatch;
+import app.morphe.extension.music.patches.lyrics.derive.LyricsAiEndpointConfig;
+import app.morphe.extension.music.patches.lyrics.derive.LyricsAiEndpointConfig.Feature;
 import app.morphe.extension.music.patches.lyrics.derive.OpenAIClient;
+import app.morphe.extension.music.patches.lyrics.derive.ProcessingProviders;
 import app.morphe.extension.music.patches.lyrics.model.Lyrics;
 import app.morphe.extension.music.patches.lyrics.model.LyricsLine;
 import app.morphe.extension.music.patches.lyrics.model.LyricsMerge;
@@ -58,6 +61,7 @@ public final class LyricsCache {
 
     private static final int TRIM_EVERY_WRITES = 64;
     private static final String HEADER_PROVIDER = "#provider=";
+    private static final String HEADER_FETCHED = "#fetched=";
     private static final String HEADER_SYNCED = "#synced=";
     private static final String HEADER_SOURCE_URL = "#sourceUrl=";
     private static final String HEADER_FORMAT_TYPE = "#formatType=";
@@ -65,6 +69,10 @@ public final class LyricsCache {
     private static final String HEADER_CREDITS = "#songwriters=";
     private static final String HEADER_WRITERS = "#writers=";
     private static final String HEADER_ABOUT = "#about=";
+    /** Agent ID to display name map, {@code id=name} pairs split by ␟; restored on read. */
+    private static final String HEADER_AGENT_NAMES = "#agentNames=";
+    /** Separator inside cache headers; no header value may hold a newline. */
+    private static final String HEADER_LIST_SEPARATOR = "␟";
     private static final String HEADER_QUERY_TITLE = "#queryTitle=";
     private static final String HEADER_QUERY_ARTIST = "#queryArtist=";
     private static final String HEADER_QUEUE = "#queue=";
@@ -73,18 +81,20 @@ public final class LyricsCache {
     private static final String HEADER_TRACK = "#track=";
     private static final String NOT_FOUND_MARKER = "#notfound";
     private static final String RAW_SUFFIX = ".raw";
+    /** Story background facts go stale; expire them after seven days. */
+    private static final long STORY_TTL_MS = 7L * 24 * 60 * 60 * 1000;
+    /** Community lyrics licences require cached responses to be refetched or dropped in 30 days. */
+    private static final long PROVIDER_TTL_MS = 30L * 24 * 60 * 60 * 1000;
     private static final Map<String, Lyrics> memoryCache = Collections.synchronizedMap(
-            new LinkedHashMap<>(MEMORY_INITIAL_CAPACITY, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Lyrics> eldest) {
-                    return size() > MEMORY_MAX_ENTRIES;
-                }
-            });
+            Utils.createSizeRestrictedMap(MEMORY_MAX_ENTRIES, true));
     /**
      * The video each entry was stored for, per cache key, mirroring {@link #memoryCache}. Null
      * means the entry was written without one and stays valid for whatever plays next.
      */
     private static final Map<String, String> videoIdByKey =
+            Collections.synchronizedMap(new HashMap<>());
+    /** When the cached entry was fetched, for providers whose licence caps cache lifetime. */
+    private static final Map<String, Long> fetchedAtByKey =
             Collections.synchronizedMap(new HashMap<>());
     private static int writesSinceTrim;
 
@@ -94,6 +104,18 @@ public final class LyricsCache {
     @Nullable
     public static Lyrics get(TrackInfo track, String source, @Nullable String videoId) {
         final String key = key(track, source);
+        if (needsProviderTtl(source)) {
+            final Long fetchedAt = fetchedAtByKey.get(key);
+            if (fetchedAt != null && System.currentTimeMillis() - fetchedAt > PROVIDER_TTL_MS) {
+                memoryCache.remove(key);
+                fetchedAtByKey.remove(key);
+                File file = cacheFile(key);
+                if (file != null && !file.delete()) {
+                    Logger.printDebug(() -> "Could not drop expired lyrics cache entry: " + file);
+                }
+                return null;
+            }
+        }
         Lyrics lyrics = memoryCache.get(key);
         if (lyrics == null) {
             lyrics = readFromDisk(key);
@@ -113,9 +135,15 @@ public final class LyricsCache {
             videoIdByKey.remove(key);
         }
         memoryCache.put(key, lyrics);
+        fetchedAtByKey.put(key, System.currentTimeMillis());
         writeToDisk(key, lyrics);
         discardEmbedded(key);
         writeEmbedded(key, lyrics);
+    }
+
+    /** Only SpicyLyrics' terms cap how long a fetched response may be kept (30 days). */
+    private static boolean needsProviderTtl(@Nullable String provider) {
+        return LyricsMatch.isSpicyLyricsName(provider);
     }
 
     /**
@@ -332,6 +360,7 @@ public final class LyricsCache {
                                      @Nullable String videoId) {
         appendVideoId(fileLines, videoId);
         fileLines.add(HEADER_PROVIDER + lyrics.providerName());
+        fileLines.add(HEADER_FETCHED + System.currentTimeMillis());
         fileLines.add(HEADER_SYNCED + lyrics.synced());
         if (lyrics.sourceUrl() != null) {
             fileLines.add(HEADER_SOURCE_URL + lyrics.sourceUrl());
@@ -349,6 +378,11 @@ public final class LyricsCache {
         // the headers and the description would read back as lyrics.
         if (lyrics.about() != null && !lyrics.about().isEmpty()) {
             fileLines.add(HEADER_ABOUT + lyrics.about().replace("\n", "␟"));
+        }
+        // TTML restores agents from raw, but LRC/non-TTML rebuilds would drop the map; persist it.
+        String agentNames = formatAgentNames(lyrics.agentNames());
+        if (agentNames != null) {
+            fileLines.add(HEADER_AGENT_NAMES + agentNames);
         }
         // Unsynced lyrics are bare text and the section label is not part of it: the parser
         // moved it into LyricsLine.songPart(), so it is written back as its own heading line
@@ -445,6 +479,66 @@ public final class LyricsCache {
     public static void putSectionAI(TrackInfo track, String source,
                                     List<String> sourceLines, List<String> sections) {
         writeStringList(aiSectionFile(track, source, sourceLines), sections);
+    }
+
+    @Nullable
+    public static String getCardAi(TrackInfo track, String kind, String language,
+                                   String prompt, List<String> sourceLines) {
+        File file = cardAiFile(track, kind, language, prompt, sourceLines);
+        if (file == null || !file.isFile()) {
+            return null;
+        }
+        try (BufferedReader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8)) {
+            String json = reader.readLine();
+            if (json == null || json.trim().isEmpty()) {
+                return null;
+            }
+            json = json.trim();
+            if ("story".equals(kind)) {
+                long ts = new org.json.JSONObject(json).optLong("ts", 0L);
+                if (ts > 0 && System.currentTimeMillis() - ts > STORY_TTL_MS) {
+                    return null;
+                }
+            }
+            return json;
+        } catch (Exception ex) {
+            Logger.printDebug(() -> "Could not read card AI cache", ex);
+            return null;
+        }
+    }
+
+    public static void putCardAi(TrackInfo track, String kind, String language,
+                                 String prompt, List<String> sourceLines, String json) {
+        File file = cardAiFile(track, kind, language, prompt, sourceLines);
+        if (file == null || json == null) {
+            return;
+        }
+        try (java.io.BufferedWriter writer = Files.newBufferedWriter(
+                file.toPath(), StandardCharsets.UTF_8)) {
+            writer.write(json);
+        } catch (IOException ex) {
+            Logger.printDebug(() -> "Could not write card AI cache", ex);
+        }
+    }
+
+    @Nullable
+    private static File cardAiFile(TrackInfo track, String kind, String language,
+                                   String prompt, List<String> sourceLines) {
+        File directory = offlineDirectory();
+        if (directory == null) {
+            return null;
+        }
+        final LyricsAiEndpointConfig.Endpoint endpoint =
+                LyricsAiEndpointConfig.effective(Feature.SHARE);
+        String config = endpoint.model() + '\n'
+                + endpoint.baseUrl() + '\n'
+                + (language == null ? "" : language) + '\n'
+                + (prompt == null ? "" : prompt);
+        return new File(directory,
+                Integer.toHexString(key(track, "cardai-" + kind).hashCode())
+                        + "-" + Integer.toHexString(config.hashCode())
+                        + "-" + contentKey(sourceLines)
+                        + ".cardai.txt");
     }
 
     @Nullable
@@ -682,7 +776,8 @@ public final class LyricsCache {
         final String providerPrefix = provider == null ? "" : provider + ".";
         return derivedCacheFile(track, source,
                 ".ai." + providerPrefix
-                        + aiConfigKey(Settings.LYRICS_AI_TRANSLATION_PROMPT.get())
+                        + aiConfigKey(Feature.TRANSLATION, Settings.LYRICS_AI_TRANSLATION_PROMPT.get(),
+                                provider)
                         + "." + language + ".txt", sourceLines);
     }
 
@@ -690,7 +785,7 @@ public final class LyricsCache {
     private static File aiSectionFile(TrackInfo track, String source,
                                       List<String> sourceLines) {
         return derivedCacheFile(track, source,
-                ".ai." + aiConfigKey(Settings.LYRICS_AI_SECTION_PROMPT.get()) + ".sec.txt",
+                ".ai." + aiConfigKey(Feature.SECTION, Settings.LYRICS_AI_SECTION_PROMPT.get()) + ".sec.txt",
                 sourceLines);
     }
 
@@ -702,7 +797,8 @@ public final class LyricsCache {
         final String providerPrefix = provider == null ? "" : provider + ".";
         return derivedCacheFile(track, source,
                 ".ai." + providerPrefix
-                        + aiConfigKey(Settings.LYRICS_AI_ROMANIZATION_PROMPT.get())
+                        + aiConfigKey(Feature.ROMANIZATION, Settings.LYRICS_AI_ROMANIZATION_PROMPT.get(),
+                                provider)
                         + ".rom." + LyricsRequests.romanizationLanguage() + ".txt", sourceLines);
     }
 
@@ -712,14 +808,27 @@ public final class LyricsCache {
         final String providerPrefix = provider == null ? "" : provider + ".";
         return derivedCacheFile(track, source,
                 ".ai." + providerPrefix
-                        + aiConfigKey(Settings.LYRICS_AI_RUBY_PROMPT.get())
+                        + aiConfigKey(Feature.ROMANIZATION, Settings.LYRICS_AI_RUBY_PROMPT.get())
                         + ".ruby." + LyricsRequests.rubyLanguage() + ".txt", sourceLines);
     }
 
-    private static String aiConfigKey(String prompt) {
-        String config = Settings.LYRICS_AI_BASE_URL.get() + '\n'
-                + Settings.LYRICS_AI_MODEL.get() + '\n'
-                + prompt;
+    private static String aiConfigKey(Feature feature, String prompt) {
+        return aiConfigKey(feature, prompt, null);
+    }
+
+    private static String aiConfigKey(Feature feature, String prompt, @Nullable String provider) {
+        String config;
+        if (ProcessingProviders.GEMINI_NANO.equals(provider)) {
+            // On-device results must not change key when the user edits a cloud endpoint that
+            // they never used for this provider. The provider prefix already isolates the file.
+            config = "gemini_nano\n" + prompt;
+        } else {
+            final LyricsAiEndpointConfig.Endpoint endpoint = LyricsAiEndpointConfig.effective(feature);
+            config = endpoint.baseUrl() + '\n'
+                    + endpoint.model() + '\n'
+                    + (endpoint.protocol() == null ? "openai_compatible" : endpoint.protocol().persistedId) + '\n'
+                    + prompt;
+        }
         return Integer.toHexString(config.hashCode());
     }
 
@@ -885,6 +994,15 @@ public final class LyricsCache {
             }
 
             Header header = parseHeaders(lines, 0);
+            if (header.fetchedAt() > 0) {
+                fetchedAtByKey.put(key, header.fetchedAt());
+                if (needsProviderTtl(header.provider())
+                        && System.currentTimeMillis() - header.fetchedAt() > PROVIDER_TTL_MS) {
+                    discard(file);
+                    fetchedAtByKey.remove(key);
+                    return null;
+                }
+            }
             if (header.videoId() != null) {
                 videoIdByKey.put(key, header.videoId());
             }
@@ -896,7 +1014,7 @@ public final class LyricsCache {
                     lines.subList(header.contentStart(), lines.size()));
             Lyrics lyrics = parseContentLines(content, header.synced(), header.provider(),
                     header.songwriters(), header.credits(), header.sourceUrl(), header.formatType(), readRaw(file),
-                    key, header.about());
+                    key, header.about(), header.agentNames());
             if (lyrics != null && isCorruptedPetitLyrics(header.provider(), lyrics)) {
                 discard(file);
                 return null;
@@ -939,7 +1057,7 @@ public final class LyricsCache {
                 lines.subList(header.contentStart(), lines.size()));
         return parseContentLines(content, header.synced(), header.provider(),
                 header.songwriters(), header.credits(), header.sourceUrl(), header.formatType(), readRaw(file),
-                sidecarKey, header.about());
+                sidecarKey, header.about(), header.agentNames());
     }
 
     private static Header parseHeaders(List<String> lines, int from) {
@@ -950,7 +1068,9 @@ public final class LyricsCache {
         List<String> songwriters = null;
         List<String> credits = null;
         String about = null;
+        Map<String, String> agentNames = null;
         String videoId = null;
+        long fetchedAt = -1;
         int contentStart = from;
         boolean notFound = false;
 
@@ -963,6 +1083,12 @@ public final class LyricsCache {
             }
             if (line.startsWith(HEADER_PROVIDER)) {
                 provider = line.substring(HEADER_PROVIDER.length());
+            } else if (line.startsWith(HEADER_FETCHED)) {
+                try {
+                    fetchedAt = Long.parseLong(line.substring(HEADER_FETCHED.length()).trim());
+                } catch (NumberFormatException ex) {
+                    Logger.printDebug(() -> "Unreadable fetch time in lyrics cache: " + line, ex);
+                }
             } else if (line.startsWith(HEADER_SYNCED)) {
                 synced = Boolean.parseBoolean(line.substring(HEADER_SYNCED.length()));
             } else if (line.startsWith(HEADER_VIDEO_ID)) {
@@ -980,6 +1106,8 @@ public final class LyricsCache {
                 if (!value.isEmpty()) {
                     about = value.replace('␟', '\n');
                 }
+            } else if (line.startsWith(HEADER_AGENT_NAMES)) {
+                agentNames = parseAgentNames(line.substring(HEADER_AGENT_NAMES.length()));
             } else {
                 contentStart = i;
                 break;
@@ -987,7 +1115,7 @@ public final class LyricsCache {
             contentStart = i + 1;
         }
         return new Header(notFound, provider, synced, sourceUrl, formatType, songwriters, credits,
-                about, videoId, contentStart);
+                about, agentNames, videoId, fetchedAt, contentStart);
     }
 
     @Nullable
@@ -1001,6 +1129,60 @@ public final class LyricsCache {
         return entries.isEmpty() ? null : entries;
     }
 
+    /**
+     * Encodes an agent ID to display name map as {@code id=name} pairs split by ␟.
+     * Keys and values are single-line and cannot hold ␟ or {@code =}; keys are agent IDs,
+     * which TTML xml:id and LRC agent markers already keep free of those.
+     */
+    @Nullable
+    private static String formatAgentNames(@Nullable Map<String, String> agentNames) {
+        if (agentNames == null || agentNames.isEmpty()) {
+            return null;
+        }
+        StringBuilder out = new StringBuilder();
+        for (Map.Entry<String, String> entry : agentNames.entrySet()) {
+            String key = sanitizeAgentName(entry.getKey());
+            if (key.isEmpty()) {
+                continue;
+            }
+            if (out.length() > 0) {
+                out.append(HEADER_LIST_SEPARATOR);
+            }
+            out.append(key).append('=').append(sanitizeAgentName(entry.getValue()));
+        }
+        return out.length() == 0 ? null : out.toString();
+    }
+
+    /** Reads back {@link #formatAgentNames}; unknown/old entries are simply absent. */
+    @Nullable
+    private static Map<String, String> parseAgentNames(String value) {
+        Map<String, String> agentNames = null;
+        for (String entry : value.split(HEADER_LIST_SEPARATOR, -1)) {
+            if (entry.isEmpty()) {
+                continue;
+            }
+            int eq = entry.indexOf('=');
+            String key = eq >= 0 ? entry.substring(0, eq) : entry;
+            String name = eq >= 0 ? entry.substring(eq + 1) : "";
+            if (key.isEmpty()) {
+                continue;
+            }
+            if (agentNames == null) {
+                agentNames = new java.util.LinkedHashMap<>();
+            }
+            agentNames.put(key, name);
+        }
+        return agentNames;
+    }
+
+    private static String sanitizeAgentName(@Nullable String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        return value.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ')
+                .replace(HEADER_LIST_SEPARATOR, " ").replace("=", " ").trim();
+    }
+
     @Nullable
     private static Lyrics parseContentLines(String content, boolean synced, String provider,
                                             @Nullable List<String> songwriters,
@@ -1008,7 +1190,8 @@ public final class LyricsCache {
                                             @Nullable String sourceUrl,
                                             @Nullable String formatType,
                                             @Nullable String rawFormat, String key,
-                                            @Nullable String about) {
+                                            @Nullable String about,
+                                            @Nullable Map<String, String> agentNames) {
         // An LRC line cannot hold a reading on the word or the reading keyed by language, and
         // both are gone for good once written as one. Reading the file back brings them.
         if (TTML_FORMAT_TYPE.equals(formatType) && rawFormat != null && !rawFormat.isEmpty()) {
@@ -1027,7 +1210,7 @@ public final class LyricsCache {
         return new Lyrics(parsed, provider, synced,
                 alignedSidecar(readEmbeddedRomanization(key), parsed.size()),
                 alignedSidecarMap(readEmbeddedTranslations(key), parsed.size()),
-                null, songwriters, credits, rawFormat, formatType, sourceUrl, about, null);
+                null, songwriters, credits, rawFormat, formatType, sourceUrl, about, agentNames);
     }
 
     /**
@@ -1253,6 +1436,7 @@ public final class LyricsCache {
         TRANSLATION,
         TRANSLITERATION,
         AI_SECTION,
+        CARD_AI,
         OFFSET,
         ALL
     }
@@ -1262,13 +1446,13 @@ public final class LyricsCache {
 
     public record CacheStats(BucketStats lyrics, BucketStats translation,
                              BucketStats transliteration, BucketStats aiSection,
-                             BucketStats offset) {
+                             BucketStats cardAi, BucketStats offset) {
         public BucketStats total() {
             return new BucketStats(
                     lyrics.bytes() + translation.bytes() + transliteration.bytes()
-                            + aiSection.bytes() + offset.bytes(),
+                            + aiSection.bytes() + cardAi.bytes() + offset.bytes(),
                     lyrics.items() + translation.items() + transliteration.items()
-                            + aiSection.items() + offset.items());
+                            + aiSection.items() + cardAi.items() + offset.items());
         }
 
         public BucketStats forBucket(CacheBucket bucket) {
@@ -1277,6 +1461,7 @@ public final class LyricsCache {
                 case TRANSLATION -> translation;
                 case TRANSLITERATION -> transliteration;
                 case AI_SECTION -> aiSection;
+                case CARD_AI -> cardAi;
                 case OFFSET -> offset;
                 case ALL -> total();
             };
@@ -1384,6 +1569,8 @@ public final class LyricsCache {
         int transliterationItems = 0;
         long aiSectionBytes = 0;
         int aiSectionItems = 0;
+        long cardAiBytes = 0;
+        int cardAiItems = 0;
         final Set<String> seenPrefKeys = new HashSet<>();
 
         final File directory = offlineDirectory();
@@ -1422,6 +1609,10 @@ public final class LyricsCache {
                         aiSectionBytes += len;
                         aiSectionItems++;
                     }
+                    case CARD_AI -> {
+                        cardAiBytes += len;
+                        cardAiItems++;
+                    }
                     default -> {
                     }
                 }
@@ -1432,6 +1623,7 @@ public final class LyricsCache {
                 new BucketStats(translationBytes, translationItems),
                 new BucketStats(transliterationBytes, transliterationItems),
                 new BucketStats(aiSectionBytes, aiSectionItems),
+                new BucketStats(cardAiBytes, cardAiItems),
                 // Offsets live in preferences, so they take no space of their own here.
                 new BucketStats(0, TrackOffsetStore.count()));
     }
@@ -1481,6 +1673,9 @@ public final class LyricsCache {
     }
 
     static CacheBucket classifyFile(String name) {
+        if (name.endsWith(".cardai.txt")) {
+            return CacheBucket.CARD_AI;
+        }
         if (name.endsWith(".rombed.txt")
                 || name.endsWith(".rom.txt")
                 || name.endsWith(".wrom.txt")
@@ -1507,6 +1702,7 @@ public final class LyricsCache {
     private record Header(boolean notFound, String provider, boolean synced,
                           @Nullable String sourceUrl, @Nullable String formatType,
                           @Nullable List<String> songwriters, @Nullable List<String> credits,
-                          @Nullable String about, @Nullable String videoId, int contentStart) {
+                          @Nullable String about, @Nullable Map<String, String> agentNames,
+                          @Nullable String videoId, long fetchedAt, int contentStart) {
     }
 }

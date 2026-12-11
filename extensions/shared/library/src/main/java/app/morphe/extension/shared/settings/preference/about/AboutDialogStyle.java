@@ -22,8 +22,8 @@ import java.util.regex.Pattern;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
-import app.morphe.extension.shared.settings.BaseSettings;
 import app.morphe.extension.shared.theme.ThemeUtils;
+import app.morphe.extension.shared.ui.LanguageDirection;
 
 /**
  * HTML scaffolding shared by the About dialog and the dialogs listing people, styled to match Morphe.
@@ -90,6 +90,7 @@ final class AboutDialogStyle {
                     + "240v480q0 33-23.5 56.5T720-80H240Zm280-520v-200H240v640h480v-440H520ZM240-800v200-200 640-640Z";
     private static final String PATH_DATE_RANGE = "M320-400q-17 0-28.5-11.5T280-440q0-17 11.5-28.5T320-480q17 0 28.5 11.5T360-440q0 17-11.5 28.5T320-400Zm160 0q-17 0-28.5-11.5T440-440q0-17 11.5-28.5T480-480q17 0 28.5 11.5T520-440q0 17-11.5 28.5T480-400Zm160 0q-17 0-28.5-11.5T600-440q0-17 11.5-28.5T640-480q17 0 28.5 11.5T680-440q0 17-11.5 28.5T640-400ZM200-80q-33 0-56.5-23.5T120-160v-560q0-33 23.5-56.5T200-800h40v-40q0-17 11.5-28.5T280-880q17 0 28.5 11.5T320-840v40h320v-40q0-17 11.5-28.5T680-880q17 0 28.5 11.5T720-840v40h40q33 0 56.5 23.5T840-720v560q0 33-23.5 56.5T760-80H200Zm0-80h560v-400H200v400Zm0-480h560v-80H200v80Zm0 0v-80v80Z";
     private static final String PATH_CHECK = "M382-354l339-339q12-12 28-12t28 12q12 12 12 28.5T777-636L410-268q-12 12-28 12t-28-12L182-440q-12-12-11.5-28.5T183-497q12-12 28.5-12t28.5 12l142 143Z";
+    private static final String PATH_DOWNLOAD = "M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z";
     private static final String PATH_CHEVRON = "M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z";
     private static final String PATH_CODE =
             "M320-240 80-480l240-240 57 57-184 184 183 183-56 56Zm320 0-57-57 184-184-183-183 56-56 240 240-240 240Z";
@@ -213,6 +214,10 @@ final class AboutDialogStyle {
         return materialIcon(PATH_CHECK);
     }
 
+    static String downloadIcon() {
+        return materialIcon(PATH_DOWNLOAD);
+    }
+
     /**
      * Sets the head of a list on a band once the list scrolls on under it, so it reads as standing
      * over the list rather than as a line of it.
@@ -320,8 +325,7 @@ final class AboutDialogStyle {
     static String documentStart(Context context) {
         final int accent = accentColor(context);
         return DOCUMENT_START
-                .replace("{dir}", Utils.isRightToLeftLocale(
-                        BaseSettings.MORPHE_LANGUAGE.get().getLocale()) ? "rtl" : "ltr")
+                .replace("{dir}", LanguageDirection.isRightToLeft() ? "rtl" : "ltr")
                 .replace("{bg}", Utils.getColorHexString(ThemeUtils.getAppBackgroundColor()))
                 .replace("{fg}", Utils.getColorHexString(ThemeUtils.getAppForegroundColor()))
                 .replace("{accent}", String.format(Locale.US, "#%06X", accent & 0xFFFFFF))
