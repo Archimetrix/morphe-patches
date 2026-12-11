@@ -15,6 +15,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.graphics.RenderEffect;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -56,12 +57,17 @@ public final class AppleMusicPlayerPatch {
             if (old != null && old.getParent() instanceof ViewGroup oldParent) {
                 old.getViewTreeObserver().removeOnPreDrawListener(old);
                 oldParent.removeView(old);
+                if (old.blurredBackdrop.getParent() instanceof ViewGroup blurParent) {
+                    blurParent.removeView(old.blurredBackdrop);
+                }
                 old.restoreThumbnail();
             }
 
-            BackdropView backdrop = new BackdropView(thumbnail);
+            ImageView blurredBackdrop = createBlurredBackdrop(thumbnail);
+            BackdropView backdrop = new BackdropView(thumbnail, blurredBackdrop);
             int index = parent.indexOfChild(thumbnail) + 1;
-            parent.addView(backdrop, index, new ViewGroup.LayoutParams(thumbnail.getLayoutParams()));
+            parent.addView(blurredBackdrop, index, new ViewGroup.LayoutParams(thumbnail.getLayoutParams()));
+            parent.addView(backdrop, index + 1, new ViewGroup.LayoutParams(thumbnail.getLayoutParams()));
             backdropRef = new WeakReference<>(backdrop);
             backdrop.updateMode(isAudioMode());
         } catch (Exception ex) {
@@ -87,10 +93,26 @@ public final class AppleMusicPlayerPatch {
         }
     }
 
+    @SuppressLint("ViewConstructor")
+    private static ImageView createBlurredBackdrop(ImageView thumbnail) {
+        ImageView blurred = new ImageView(thumbnail.getContext());
+        blurred.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        blurred.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        blurred.setClickable(false);
+        blurred.setFocusable(false);
+        blurred.setAlpha(0.82f);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            float radius = 26f * thumbnail.getResources().getDisplayMetrics().density;
+            blurred.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+        }
+        return blurred;
+    }
+
     /** Covers the player page while remaining a passive sibling below the native controls. */
     @SuppressLint("ViewConstructor")
     private static final class BackdropView extends ImageView implements ViewTreeObserver.OnPreDrawListener {
         private final ImageView thumbnail;
+        private final ImageView blurredBackdrop;
         private final float originalAlpha;
         @Nullable private List<ClipState> clipStates;
         @Nullable private Drawable sourceArt;
@@ -117,9 +139,10 @@ public final class AppleMusicPlayerPatch {
             }
         };
 
-        BackdropView(ImageView thumbnail) {
+        BackdropView(ImageView thumbnail, ImageView blurredBackdrop) {
             super(thumbnail.getContext());
             this.thumbnail = thumbnail;
+            this.blurredBackdrop = blurredBackdrop;
             this.originalAlpha = thumbnail.getAlpha();
             // Keep the complete square/portrait cover visible. Center-crop here made it
             // look enlarged compared with the original thumbnail.
@@ -147,6 +170,7 @@ public final class AppleMusicPlayerPatch {
         void updateMode(boolean audio) {
             boolean enabled = audio && Settings.APPLE_MUSIC_PLAYER.get();
             setVisibility(enabled ? VISIBLE : GONE);
+            blurredBackdrop.setVisibility(enabled ? VISIBLE : GONE);
             thumbnail.setAlpha(enabled ? 0f : originalAlpha);
             if (!enabled) setParentClipping(true, null);
             else requestLayout();
@@ -160,6 +184,7 @@ public final class AppleMusicPlayerPatch {
             try {
                 if (!Settings.APPLE_MUSIC_PLAYER.get() || !isAudioMode()) {
                     setVisibility(GONE);
+                    blurredBackdrop.setVisibility(GONE);
                     thumbnail.setAlpha(originalAlpha);
                     setParentClipping(true, null);
                     return true;
@@ -169,11 +194,13 @@ public final class AppleMusicPlayerPatch {
                     sourceArt = art;
                     Drawable.ConstantState state = art == null ? null : art.getConstantState();
                     setImageDrawable(state == null ? art : state.newDrawable(getResources()).mutate());
+                    blurredBackdrop.setImageDrawable(state == null ? art : state.newDrawable(getResources()).mutate());
                 }
                 ViewGroup page = findPlayerPage();
                 if (page == null || page.getWidth() == 0 || page.getHeight() == 0
                         || page.getHeight() < page.getRootView().getHeight() * MIN_PLAYER_HEIGHT) {
                     setVisibility(GONE);
+                    blurredBackdrop.setVisibility(GONE);
                     thumbnail.setAlpha(originalAlpha);
                     setParentClipping(true, null);
                     return true;
@@ -181,6 +208,7 @@ public final class AppleMusicPlayerPatch {
 
                 setParentClipping(false, page);
                 setVisibility(VISIBLE);
+                blurredBackdrop.setVisibility(VISIBLE);
                 if (thumbnail.getAlpha() != 0f) thumbnail.setAlpha(0f);
                 float aspectRatio = art != null && art.getIntrinsicWidth() > 0
                         && art.getIntrinsicHeight() > 0
@@ -189,19 +217,11 @@ public final class AppleMusicPlayerPatch {
                 int artworkHeight = Math.max(1, Math.min(
                         Math.round(page.getWidth() * aspectRatio),
                         Math.round(page.getHeight() * 0.62f)));
-                ViewGroup.LayoutParams params = getLayoutParams();
-                if (params.width != page.getWidth() || params.height != artworkHeight) {
-                    params.width = page.getWidth();
-                    params.height = artworkHeight;
-                    setLayoutParams(params);
-                }
-                int[] pagePos = new int[2];
-                int[] parentPos = new int[2];
-                page.getLocationInWindow(pagePos);
-                ((View) getParent()).getLocationInWindow(parentPos);
-                setTranslationX(pagePos[0] - parentPos[0] - getLeft());
-                setTranslationY(pagePos[1] - parentPos[1] - getTop());
-                updateFade(resolvePageBackground(page));
+                positionInPage(this, page, artworkHeight);
+                positionInPage(blurredBackdrop, page, page.getHeight());
+                int backgroundColor = resolvePageBackground(page);
+                updateFade(backgroundColor);
+                updateBlurFade(backgroundColor, artworkHeight, page.getHeight());
             } catch (Exception ex) {
                 Logger.printException(() -> "Apple Music player backdrop draw failed", ex);
             }
@@ -231,6 +251,36 @@ public final class AppleMusicPlayerPatch {
             fadeColor = color;
             fade.setColors(new int[]{0x00000000, 0x00000000, withAlpha(color, 0.52f), color});
             invalidate();
+        }
+
+        private void updateBlurFade(int color, int artworkHeight, int pageHeight) {
+            float artEnd = Math.min(1f, (float) artworkHeight / Math.max(1, pageHeight));
+            float[] positions = {0f, artEnd * 0.58f, artEnd, 1f};
+            int[] colors = {0x00000000, withAlpha(color, 0.34f), color, color};
+            Drawable current = blurredBackdrop.getForeground();
+            if (current instanceof GradientDrawable gradient) {
+                gradient.setColors(colors, positions);
+            } else {
+                GradientDrawable gradient = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                        colors);
+                gradient.setColors(colors, positions);
+                blurredBackdrop.setForeground(gradient);
+            }
+        }
+
+        private void positionInPage(View view, ViewGroup page, int height) {
+            ViewGroup.LayoutParams params = view.getLayoutParams();
+            if (params.width != page.getWidth() || params.height != height) {
+                params.width = page.getWidth();
+                params.height = height;
+                view.setLayoutParams(params);
+            }
+            int[] pagePos = new int[2];
+            int[] parentPos = new int[2];
+            page.getLocationInWindow(pagePos);
+            ((View) view.getParent()).getLocationInWindow(parentPos);
+            view.setTranslationX(pagePos[0] - parentPos[0] - view.getLeft());
+            view.setTranslationY(pagePos[1] - parentPos[1] - view.getTop());
         }
 
         private int withAlpha(int color, float alpha) {
