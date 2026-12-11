@@ -30,7 +30,7 @@ val appleMusicPlayerPatch = patch(
     execute {
         PlayerThumbnailFingerprint.let {
             val index = it.instructionMatches.last().index
-            val register = getInstruction<TwoRegisterInstruction>(index).registerA
+            val register = it.method.getInstruction<TwoRegisterInstruction>(index).registerA
             it.method.addInstruction(
                 index + 1,
                 "invoke-static { v$register }, $EXTENSION_CLASS->onPlayerThumbnail(Landroid/widget/ImageView;)V"
@@ -49,8 +49,9 @@ val appleMusicPlayerPatch = patch(
             // Capture the dispatcher when YouTube Music creates it, so the first player frame
             // already knows whether the current item is a song or a music video.
             it.classDef.methods.filter { method -> method.name == "<init>" }.forEach { method ->
-                val lastIndex = method.instructions.lastIndex
-                if (lastIndex >= 0 && method.instructions[lastIndex].opcode == Opcode.RETURN_VOID) {
+                val instructions = method.implementation?.instructions ?: return@forEach
+                val lastIndex = instructions.lastIndex
+                if (lastIndex >= 0 && instructions[lastIndex].opcode == Opcode.RETURN_VOID) {
                     method.addInstruction(
                         lastIndex,
                         "invoke-static { p0 }, $EXTENSION_CLASS->onAudioVideoModeChanged(" +
