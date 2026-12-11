@@ -7,7 +7,6 @@ package app.morphe.extension.music.patches.applemusicplayer;
 
 import android.annotation.SuppressLint;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -115,7 +114,6 @@ public final class AppleMusicPlayerPatch {
         @Nullable private final Drawable originalContainerBackground;
         @Nullable private List<ClipState> clipStates;
         @Nullable private Drawable sourceArt;
-        private int fadeColor = Color.TRANSPARENT;
         private final GradientDrawable fade = makeFade();
         BackdropView(ImageView thumbnail, ImageView blurredBackdrop) {
             super(thumbnail.getContext());
@@ -126,7 +124,9 @@ public final class AppleMusicPlayerPatch {
             this.originalContainerBackground = thumbnailContainer.getBackground();
             // Keep the complete square/portrait cover visible. Center-crop here made it
             // look enlarged compared with the original thumbnail.
-            setScaleType(ScaleType.FIT_CENTER);
+            // FIT_START keeps the entire source artwork at the top at its natural aspect
+            // ratio while the view itself extends over the stock thumbnail's old slot.
+            setScaleType(ScaleType.FIT_START);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             setClickable(false);
             setFocusable(false);
@@ -203,12 +203,13 @@ public final class AppleMusicPlayerPatch {
                         ? (float) art.getIntrinsicHeight() / art.getIntrinsicWidth()
                         : 1f;
                 int artworkHeight = Math.max(1, Math.min(
-                        Math.round(page.getWidth() * aspectRatio),
-                        Math.round(page.getHeight() * 0.62f)));
-                positionInPage(this, page, artworkHeight);
+                        Math.round(page.getWidth() * aspectRatio), page.getHeight()));
+                // Fill the whole page with the overlay, not just the cover bounds. This
+                // also paints over YouTube Music's separate black square thumbnail slot.
+                positionInPage(this, page, page.getHeight());
                 positionInPage(blurredBackdrop, page, page.getHeight());
                 int backgroundColor = resolvePageBackground(page);
-                updateFade(backgroundColor);
+                updateFade(backgroundColor, artworkHeight, page.getHeight());
                 updateBlurFade(backgroundColor, artworkHeight, page.getHeight());
             } catch (Exception ex) {
                 Logger.printException(() -> "Apple Music player backdrop draw failed", ex);
@@ -245,10 +246,13 @@ public final class AppleMusicPlayerPatch {
             }
         }
 
-        private void updateFade(int color) {
-            if (color == fadeColor) return;
-            fadeColor = color;
-            fade.setColors(new int[]{0x00000000, 0x00000000, withAlpha(color, 0.52f), color});
+        private void updateFade(int color, int artworkHeight, int pageHeight) {
+            float artEnd = Math.min(1f, (float) artworkHeight / Math.max(1, pageHeight));
+            float fadeStart = artEnd * 0.58f;
+            float fadeMiddle = Math.min(0.96f, Math.max(fadeStart + 0.01f, artEnd + 0.20f));
+            fade.setColors(new int[]{0x00000000, withAlpha(color, 0.10f),
+                    withAlpha(color, 0.76f), color},
+                    new float[]{0f, fadeStart, fadeMiddle, 1f});
             invalidate();
         }
 
@@ -312,8 +316,5 @@ public final class AppleMusicPlayerPatch {
             clipStates = states;
         }
 
-        private float dp(float value) {
-            return value * getResources().getDisplayMetrics().density;
-        }
     }
 }
