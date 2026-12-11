@@ -193,7 +193,9 @@ public final class AppleMusicPlayerPatch {
                     return true;
                 }
 
-                setParentClipping(false, page);
+                View rootView = page.getRootView();
+                if (!(rootView instanceof ViewGroup root)) return true;
+                setParentClipping(false, root);
                 clearOriginalThumbnailPanel();
                 setVisibility(VISIBLE);
                 blurredBackdrop.setVisibility(VISIBLE);
@@ -202,15 +204,21 @@ public final class AppleMusicPlayerPatch {
                         && art.getIntrinsicHeight() > 0
                         ? (float) art.getIntrinsicHeight() / art.getIntrinsicWidth()
                         : 1f;
+                int[] pageLocation = new int[2];
+                int[] rootLocation = new int[2];
+                page.getLocationInWindow(pageLocation);
+                root.getLocationInWindow(rootLocation);
+                int pageTopInRoot = pageLocation[1] - rootLocation[1];
+                int overlayHeight = Math.max(1, root.getHeight() - pageTopInRoot);
                 int artworkHeight = Math.max(1, Math.min(
-                        Math.round(page.getWidth() * aspectRatio), page.getHeight()));
-                // Fill the whole page with the overlay, not just the cover bounds. This
-                // also paints over YouTube Music's separate black square thumbnail slot.
-                positionInPage(this, page, page.getHeight());
-                positionInPage(blurredBackdrop, page, page.getHeight());
+                        Math.round(page.getWidth() * aspectRatio), overlayHeight));
+                // The stock thumbnail slot starts just below player_page on this layout.
+                // Continue the artwork and its fade to the bottom of the player window.
+                positionInPage(this, page, overlayHeight);
+                positionInPage(blurredBackdrop, page, overlayHeight);
                 int backgroundColor = resolvePageBackground(page);
-                updateFade(backgroundColor, artworkHeight, page.getHeight());
-                updateBlurFade(backgroundColor, artworkHeight, page.getHeight());
+                updateFade(backgroundColor, artworkHeight, overlayHeight);
+                updateBlurFade(backgroundColor, artworkHeight, overlayHeight);
             } catch (Exception ex) {
                 Logger.printException(() -> "Apple Music player backdrop draw failed", ex);
             }
