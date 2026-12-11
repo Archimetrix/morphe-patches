@@ -6,10 +6,8 @@
 package app.morphe.extension.music.patches.applemusicplayer;
 
 import android.annotation.SuppressLint;
-import android.graphics.Path;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
-import android.graphics.Outline;
 import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -18,7 +16,6 @@ import android.os.Build;
 import android.graphics.RenderEffect;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewOutlineProvider;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.widget.ImageView;
@@ -114,44 +111,28 @@ public final class AppleMusicPlayerPatch {
         private final ImageView thumbnail;
         private final ImageView blurredBackdrop;
         private final float originalAlpha;
+        private final View thumbnailContainer;
+        @Nullable private final Drawable originalContainerBackground;
         @Nullable private List<ClipState> clipStates;
         @Nullable private Drawable sourceArt;
         private int fadeColor = Color.TRANSPARENT;
         private final GradientDrawable fade = makeFade();
-        private final ViewOutlineProvider topCorners = new ViewOutlineProvider() {
-            @Override public void getOutline(View view, Outline outline) {
-                float width = view.getWidth();
-                float height = view.getHeight();
-                float radius = dp(18);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Path path = new Path();
-                    path.moveTo(0, radius);
-                    path.quadTo(0, 0, radius, 0);
-                    path.lineTo(width - radius, 0);
-                    path.quadTo(width, 0, width, radius);
-                    path.lineTo(width, height);
-                    path.lineTo(0, height);
-                    path.close();
-                    outline.setConvexPath(path);
-                } else {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
-                }
-            }
-        };
-
         BackdropView(ImageView thumbnail, ImageView blurredBackdrop) {
             super(thumbnail.getContext());
             this.thumbnail = thumbnail;
             this.blurredBackdrop = blurredBackdrop;
             this.originalAlpha = thumbnail.getAlpha();
+            this.thumbnailContainer = (View) thumbnail.getParent();
+            this.originalContainerBackground = thumbnailContainer.getBackground();
             // Keep the complete square/portrait cover visible. Center-crop here made it
             // look enlarged compared with the original thumbnail.
             setScaleType(ScaleType.FIT_CENTER);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             setClickable(false);
             setFocusable(false);
-            setClipToOutline(true);
-            setOutlineProvider(topCorners);
+            // Keep the artwork edge-to-edge. Rounded clipping here leaves visible
+            // cut-outs at the lower corners where it blends into the player.
+            setClipToOutline(false);
             setForeground(fade);
             setAlpha(1f);
             getViewTreeObserver().addOnPreDrawListener(this);
@@ -163,7 +144,6 @@ public final class AppleMusicPlayerPatch {
             fade.setGradientType(GradientDrawable.LINEAR_GRADIENT);
             fade.setGradientRadius(0f);
             fade.setGradientCenter(0.5f, 0.78f);
-            fade.setCornerRadius(dp(18));
             return fade;
         }
 
@@ -172,12 +152,17 @@ public final class AppleMusicPlayerPatch {
             setVisibility(enabled ? VISIBLE : GONE);
             blurredBackdrop.setVisibility(enabled ? VISIBLE : GONE);
             thumbnail.setAlpha(enabled ? 0f : originalAlpha);
-            if (!enabled) setParentClipping(true, null);
-            else requestLayout();
+            if (enabled) clearOriginalThumbnailPanel();
+            else {
+                restoreOriginalThumbnailPanel();
+                setParentClipping(true, null);
+            }
+            if (enabled) requestLayout();
         }
 
         void restoreThumbnail() {
             thumbnail.setAlpha(originalAlpha);
+            restoreOriginalThumbnailPanel();
         }
 
         @Override public boolean onPreDraw() {
@@ -186,6 +171,7 @@ public final class AppleMusicPlayerPatch {
                     setVisibility(GONE);
                     blurredBackdrop.setVisibility(GONE);
                     thumbnail.setAlpha(originalAlpha);
+                    restoreOriginalThumbnailPanel();
                     setParentClipping(true, null);
                     return true;
                 }
@@ -202,11 +188,13 @@ public final class AppleMusicPlayerPatch {
                     setVisibility(GONE);
                     blurredBackdrop.setVisibility(GONE);
                     thumbnail.setAlpha(originalAlpha);
+                    restoreOriginalThumbnailPanel();
                     setParentClipping(true, null);
                     return true;
                 }
 
                 setParentClipping(false, page);
+                clearOriginalThumbnailPanel();
                 setVisibility(VISIBLE);
                 blurredBackdrop.setVisibility(VISIBLE);
                 if (thumbnail.getAlpha() != 0f) thumbnail.setAlpha(0f);
@@ -244,6 +232,17 @@ public final class AppleMusicPlayerPatch {
         private int resolvePageBackground(ViewGroup page) {
             Drawable background = page.getBackground();
             return background instanceof ColorDrawable color ? color.getColor() : Color.rgb(15, 15, 15);
+        }
+
+        /** The stock square thumbnail container paints an opaque black panel behind the image. */
+        private void clearOriginalThumbnailPanel() {
+            if (thumbnailContainer.getBackground() != null) thumbnailContainer.setBackground(null);
+        }
+
+        private void restoreOriginalThumbnailPanel() {
+            if (thumbnailContainer.getBackground() != originalContainerBackground) {
+                thumbnailContainer.setBackground(originalContainerBackground);
+            }
         }
 
         private void updateFade(int color) {
