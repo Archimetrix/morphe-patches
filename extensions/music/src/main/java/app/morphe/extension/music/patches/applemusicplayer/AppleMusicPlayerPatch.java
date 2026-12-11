@@ -108,7 +108,7 @@ public final class AppleMusicPlayerPatch {
             getViewTreeObserver().addOnPreDrawListener(this);
         }
 
-        private Drawable makeFade() {
+        private GradientDrawable makeFade() {
             GradientDrawable fade = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                     new int[]{0x00000000, 0x00000000, 0x88000000, 0xFF000000});
             fade.setGradientType(GradientDrawable.LINEAR_GRADIENT);
