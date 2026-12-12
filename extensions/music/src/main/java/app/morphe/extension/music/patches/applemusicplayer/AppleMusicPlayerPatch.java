@@ -61,9 +61,14 @@ public final class AppleMusicPlayerPatch {
 
             ImageView blurredBackdrop = createBlurredBackdrop(thumbnail);
             BackdropView backdrop = new BackdropView(thumbnail, blurredBackdrop);
-            int index = parent.indexOfChild(thumbnail) + 1;
-            parent.addView(blurredBackdrop, index, new ViewGroup.LayoutParams(thumbnail.getLayoutParams()));
-            parent.addView(backdrop, index + 1, new ViewGroup.LayoutParams(thumbnail.getLayoutParams()));
+            ViewGroup page = findPlayerPage(thumbnail);
+            ViewGroup host = page != null ? page : parent;
+            View anchor = page != null ? childUnder(page, thumbnail) : thumbnail;
+            int index = host.indexOfChild(anchor) + 1;
+            host.addView(blurredBackdrop, index, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            host.addView(backdrop, index + 1, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             backdropRef = new WeakReference<>(backdrop);
             backdrop.updateMode(isAudioMode());
         } catch (Exception ex) {
@@ -89,6 +94,23 @@ public final class AppleMusicPlayerPatch {
         }
     }
 
+    @Nullable private static ViewGroup findPlayerPage(View view) {
+        for (ViewParent parent = view.getParent(); parent instanceof ViewGroup group; parent = group.getParent()) {
+            if (group.getId() == PLAYER_PAGE_ID) return group;
+        }
+        return null;
+    }
+
+    private static View childUnder(ViewGroup ancestor, View descendant) {
+        View child = descendant;
+        while (child.getParent() != ancestor) {
+            ViewParent parent = child.getParent();
+            if (!(parent instanceof ViewGroup group)) return descendant;
+            child = group;
+        }
+        return child;
+    }
+
     @SuppressLint("ViewConstructor")
     private static ImageView createBlurredBackdrop(ImageView thumbnail) {
         ImageView blurred = new ImageView(thumbnail.getContext());
@@ -112,6 +134,7 @@ public final class AppleMusicPlayerPatch {
         private final float originalAlpha;
         private final View thumbnailContainer;
         @Nullable private final Drawable originalContainerBackground;
+        private final int originalContainerVisibility;
         @Nullable private List<ClipState> clipStates;
         @Nullable private Drawable sourceArt;
         private final GradientDrawable fade = makeFade();
@@ -122,6 +145,7 @@ public final class AppleMusicPlayerPatch {
             this.originalAlpha = thumbnail.getAlpha();
             this.thumbnailContainer = (View) thumbnail.getParent();
             this.originalContainerBackground = thumbnailContainer.getBackground();
+            this.originalContainerVisibility = thumbnailContainer.getVisibility();
             // Keep the complete square/portrait cover visible. Center-crop here made it
             // look enlarged compared with the original thumbnail.
             // FIT_START keeps the entire source artwork at the top at its natural aspect
@@ -152,7 +176,7 @@ public final class AppleMusicPlayerPatch {
             setVisibility(enabled ? VISIBLE : GONE);
             blurredBackdrop.setVisibility(enabled ? VISIBLE : GONE);
             thumbnail.setAlpha(enabled ? 0f : originalAlpha);
-            if (enabled) clearOriginalThumbnailPanel();
+            if (enabled) hideOriginalThumbnailPanel();
             else {
                 restoreOriginalThumbnailPanel();
                 setParentClipping(true, null);
@@ -196,7 +220,8 @@ public final class AppleMusicPlayerPatch {
                 View rootView = page.getRootView();
                 if (!(rootView instanceof ViewGroup root)) return true;
                 setParentClipping(false, root);
-                clearOriginalThumbnailPanel();
+                if (!ensureHostedBy(page)) return true;
+                hideOriginalThumbnailPanel();
                 setVisibility(VISIBLE);
                 blurredBackdrop.setVisibility(VISIBLE);
                 if (thumbnail.getAlpha() != 0f) thumbnail.setAlpha(0f);
@@ -238,19 +263,43 @@ public final class AppleMusicPlayerPatch {
             return null;
         }
 
+        private boolean ensureHostedBy(ViewGroup page) {
+            if (getParent() == page && blurredBackdrop.getParent() == page) return true;
+            if (!(getParent() instanceof ViewGroup oldParent)
+                    || !(blurredBackdrop.getParent() instanceof ViewGroup oldBlurParent)) return false;
+
+            getViewTreeObserver().removeOnPreDrawListener(this);
+            oldParent.removeView(this);
+            oldBlurParent.removeView(blurredBackdrop);
+            View anchor = childUnder(page, thumbnail);
+            int index = page.indexOfChild(anchor) + 1;
+            page.addView(blurredBackdrop, index, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            page.addView(this, index + 1, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            getViewTreeObserver().addOnPreDrawListener(this);
+            return false;
+        }
+
         private int resolvePageBackground(ViewGroup page) {
             Drawable background = page.getBackground();
             return background instanceof ColorDrawable color ? color.getColor() : Color.rgb(15, 15, 15);
         }
 
-        /** The stock square thumbnail container paints an opaque black panel behind the image. */
-        private void clearOriginalThumbnailPanel() {
+        /** Hide the stock art slot; its opaque backing may be painted by the container itself. */
+        private void hideOriginalThumbnailPanel() {
+            if (thumbnailContainer != getParent()) {
+                thumbnailContainer.setVisibility(View.INVISIBLE);
+            }
             if (thumbnailContainer.getBackground() != null) thumbnailContainer.setBackground(null);
         }
 
         private void restoreOriginalThumbnailPanel() {
             if (thumbnailContainer.getBackground() != originalContainerBackground) {
                 thumbnailContainer.setBackground(originalContainerBackground);
+            }
+            if (thumbnailContainer.getVisibility() != originalContainerVisibility) {
+                thumbnailContainer.setVisibility(originalContainerVisibility);
             }
         }
 
